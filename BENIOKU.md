@@ -2,13 +2,13 @@
 
 ## Kullanım
 
-1. Her iki bilgisayarda `UzakBaglan.exe`'yi açın (ilk açılış 62 MB'lık paket açıldığı için 15–20 sn sürebilir).
+1. Her iki bilgisayarda `UzakBaglan.exe`'yi açın (62 MB'lık paket açıldığı için açılış ~8 sn sürer; ilk seferde antivirüs taraması bunu uzatabilir).
 2. Solda **Bu bilgisayar**: ID ve şifre. Bunları yalnızca güvendiğiniz kişiye verin. **↻ Yenile** şifreyi değiştirir.
 3. Sağda **Uzak bilgisayara bağlan**: karşı tarafın ID'si ve şifresi → **Bağlan**.
 4. Paylaşan tarafta onay penceresi çıkar. **Evet** denirse oturum başlar; pencerenin üstündeki kırmızı şeritten istenildiği an kesilir.
 5. Alttaki **Yalnızca ofis içi (internet kullanma)** işaretlenirse program hiçbir dış servise bağlanmaz.
 
-Bağlanırken önce ofis ağında aranır (~1 sn); bulunamazsa internet üzerinden denenir (~10–15 sn).
+Bağlanırken önce ofis ağında aranır (~1 sn); bulunamazsa internet üzerinden denenir (~3 sn). Sanal ağ kartları (Hyper-V, WSL, Bluetooth vb.) adres toplamadan ayıklanır; bu, bağlantıyı ~10 sn hızlandırır.
 
 Aynı bilgisayarda deneme: exe'yi **iki ayrı klasöre** kopyalayıp ikisini de açın (ID, exe'nin yanındaki `config.json`'da saklanır; aynı klasör = aynı ID).
 

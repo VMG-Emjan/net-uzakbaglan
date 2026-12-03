@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E402
 from host import HostCallbacks  # noqa: E402
-from p2p import NTFY_BASE, seal, unseal  # noqa: E402
+from p2p import NTFY_BASE, filter_host_addresses, seal, unseal  # noqa: E402
 from test_end_to_end import FakeCapture, FakeInjector, make_viewer, wait_for  # noqa: E402
 
 P2P_TIMEOUT = 60.0
@@ -57,6 +57,40 @@ def run_viewer(machine_id: str, password: str, office_only: bool):
     factory = viewer_link_factory(machine_id, office_only, statuses.append)
     client, vstate = make_viewer(factory, machine_id, password)
     return client, vstate, statuses
+
+
+class _Ip:
+    def __init__(self, ip):
+        self.ip = ip
+
+
+class _Adapter:
+    def __init__(self, name, *ips):
+        self.nice_name = name
+        self.ips = [_Ip(ip) for ip in ips]
+
+
+ADAPTERS = [
+    _Adapter("Realtek PCIe GbE Family Controller", "169.254.1.2"),
+    _Adapter("Hyper-V Virtual Ethernet Adapter", "172.17.208.1"),
+    _Adapter("Intel(R) Wi-Fi 6E AX211 160MHz", "192.168.1.65"),
+    _Adapter("Bluetooth Device (Personal Area Network)", "169.254.9.9"),
+]
+ALL = ["169.254.1.2", "172.17.208.1", "192.168.1.65", "169.254.9.9"]
+
+
+def test_address_filter_drops_virtual_and_link_local():
+    assert filter_host_addresses(ADAPTERS, ALL, "192.168.1.65") == ["192.168.1.65"]
+
+
+def test_address_filter_keeps_primary_even_on_virtual_switch():
+    # Hyper-V harici anahtarı: internete sanal kart üzerinden çıkılıyor
+    assert filter_host_addresses(ADAPTERS, ALL, "172.17.208.1") == ["172.17.208.1", "192.168.1.65"]
+
+
+def test_address_filter_falls_back_to_all_when_nothing_left():
+    only_virtual = [_Adapter("vEthernet (WSL)", "172.21.32.1")]
+    assert filter_host_addresses(only_virtual, ["172.21.32.1"], None) == ["172.21.32.1"]
 
 
 def test_signal_encryption_roundtrip():

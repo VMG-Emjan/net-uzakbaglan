@@ -10,27 +10,27 @@ _Son güncelleme: 2026-12-03_
 - [x] **Ofis içi kanal:** gömülü aracı + UDP 47888 keşif, sunucusuz ve internetsiz
 - [x] **İnternet kanalı:** aiortc (WebRTC) + Google STUN + ntfy.sh şifreli tanışma, 60 KB parçalı veri kanalı
 - [x] Bağlanırken önce ofis, sonra internet; "Yalnızca ofis içi" seçeneği
-- [x] Testler: 12/12 geçiyor (gerçek ntfy.sh + STUN ile internet testi dahil, ~13 sn)
 - [x] Hata düzeltmesi: ntfy akışını kapatmak 45 sn'ye kadar asyncio döngüsünü kilitliyordu (bağlantı 50 sn → 14 sn)
 - [x] Pencereli exe'de `stdout/stderr = None` çökmesine karşı koruma (`app.py` başı)
-- [x] `exe_derle.py` → tek exe `dist\UzakBaglan.exe` (62,5 MB)
+- [x] `exe_derle.py` → tek exe `dist\UzakBaglan.exe` (62,5 MB, açılış ~8 sn)
+- [x] **Exe doğrulandı:** çalışan exe'ye iki kanaldan yanlış şifreyle bağlanıldı, ikisi de "Şifre yanlış" döndü (keşif + ntfy + WebRTC + HMAC zinciri exe içinde çalışıyor)
+- [x] **Bağlantı hızlandı:** sanal / link-local kartlar (Hyper-V, WSL, Wi-Fi Direct, Bluetooth, 169.254.x) ICE adres toplamasından ayıklanıyor; internete çıkılan asıl adres hep korunuyor, hiç adres kalmazsa tam listeye dönülüyor. Adres toplama 5,0 sn → 0,2 sn; exe'de internet bağlantısı 12,1 sn → 2,6 sn
+- [x] Testler: 15/15 geçiyor (~6 sn; gerçek ntfy.sh + STUN ile internet testi dahil)
 
 ## Kaldığımız yer
 
-**Derlenmiş exe'nin uçtan uca denemesi yarım kaldı.**
+Tek bilgisayarda yapılabilecek doğrulamalar bitti. **Sıradaki adım: iki gerçek bilgisayar arasında elle deneme.**
 
-- Python'dan çalıştırınca iki kanal da testlerle doğrulandı.
-- Exe derleniyor ve açılıyor, ama ilk açılışı 15 sn'den uzun sürüyor (62 MB paket açılıyor + antivirüs taraması). İlk denemede bu yüzden "çöktü" sanıldı; aslında geç açılmıştı.
-- Henüz yapılmadı: exe açıkken Python'dan yanlış şifreyle iki kanal üzerinden bağlanıp "Şifre yanlış" cevabının gelmesi. Bu, exe içinde keşif + ntfy + WebRTC zincirinin çalıştığını kanıtlar. Deneme betiği mantığı: `tests/test_channels.py` içindeki `run_viewer(id, "yanlis1", office_only)`.
-- Ardından iki gerçek bilgisayar arasında (ofis içi ve farklı ağlardan) elle deneme.
+- **Ofis içi:** aynı ağdaki iki bilgisayarda exe'yi açıp ID + şifreyle bağlan. Görüntü, fare, klavye (Türkçe karakter, Ctrl+C/V) ve "Bağlantıyı kes" düğmesini dene.
+- **İnternet:** farklı ağlardaki iki bilgisayar (ör. ofis ↔ ev ya da telefonun mobil erişim noktası). Bağlanamazsa hata metnini ve iki taraftaki `uzakbaglan.log` dosyasını not et.
+- İlk açılışta Windows Güvenlik Duvarı izin isteyebilir: "Özel ağlar" için izin ver (ofis içi keşif bunu gerektirir).
 
 ## Sıradaki işler
 
-1. **Exe doğrulaması** (yukarıdaki yarım iş): açılışı ≥30 sn bekle, iki kanalı yokla, sonra iki gerçek bilgisayarla dene.
-2. **Exe boyutu ve açılış süresi:** `av` (PyAV, ~35 MB) aiortc'nin zorunlu bağımlılığı. Ya PyInstaller `--onedir` + kurulum paketi (hızlı açılış), ya gereksiz codec'leri dışarıda bırakma denemesi.
-3. **Adres toplama süresi (~5 sn / taraf):** Hyper-V / WSL sanal kartları STUN'a ulaşamayıp zaman aşımına düşüyor. Sanal arayüzleri ICE'tan hariç tutmak bağlantıyı ~5 sn'ye indirebilir.
-4. **Doğrudan bağlantı tutmayan ağlar:** isteğe bağlı TURN sunucusu (ör. coturn) ya da kendi aracı sunucumuza geri düşme (`relay_server.py` hazır).
-5. **Görüntü akıcılığı:** JPEG kareleri yerine WebRTC video izi (H.264/VP8) — internet kanalında doğal.
-6. **Ofis içi kanalı şifrele:** `ws://` yerine kendinden imzalı `wss://` ya da HMAC'ten türetilen anahtarla kare şifreleme.
-7. Özellikler: pano paylaşımı, dosya aktarımı, çoklu monitör seçimi, sohbet.
-8. Dağıtım: kod imzalama sertifikası (SmartScreen / antivirüs uyarıları), sürüm numarası ve güncelleme denetimi.
+1. **İki gerçek bilgisayarla deneme** (yukarıda).
+2. **Exe boyutu ve açılış süresi (~8 sn):** `av` (PyAV, ~35 MB) aiortc'nin zorunlu bağımlılığı. Ya PyInstaller `--onedir` + kurulum paketi (hızlı açılış), ya gereksiz codec'leri dışarıda bırakma denemesi.
+3. **Doğrudan bağlantı tutmayan ağlar:** isteğe bağlı TURN sunucusu (ör. coturn) ya da kendi aracı sunucumuza geri düşme (`relay_server.py` hazır).
+4. **Görüntü akıcılığı:** JPEG kareleri yerine WebRTC video izi (H.264/VP8); internet kanalında doğal.
+5. **Ofis içi kanalı şifrele:** `ws://` yerine kendinden imzalı `wss://` ya da HMAC'ten türetilen anahtarla kare şifreleme.
+6. Özellikler: pano paylaşımı, dosya aktarımı, çoklu monitör seçimi, sohbet.
+7. Dağıtım: kod imzalama sertifikası (SmartScreen / antivirüs uyarıları), sürüm numarası ve güncelleme denetimi.

@@ -50,6 +50,58 @@ USER_AGENT = "uzakbaglan/1.0"
 from common import LinkError  # noqa: E402
 
 
+# ---------------------------------------------------------------- adres ayıklama
+# Sanal/bağlantısız kartlar (Hyper-V, WSL, Wi-Fi Direct, Bluetooth, 169.254.x) STUN'a
+# ulaşamaz ve her biri adres toplamayı 5 sn zaman aşımına kadar bekletir.
+VIRTUAL_ADAPTER_HINTS = ("hyper-v", "vethernet", "virtual", "vmware", "virtualbox", "wsl",
+                         "bluetooth", "loopback", "npcap")
+LINK_LOCAL_V4 = "169.254."
+
+
+def primary_ipv4() -> str | None:
+    """İnternete çıkılan yerel adres (paket göndermez, yalnızca yönlendirme tablosuna bakar)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        return None
+
+
+def filter_host_addresses(adapters: list, candidates: list[str], primary: str | None) -> list[str]:
+    """İşe yarayacak adresleri seçer. Asıl çıkış adresi hep kalır; hiçbiri kalmazsa hepsi döner."""
+    keep: list[str] = []
+    for adapter in adapters:
+        virtual = any(hint in adapter.nice_name.lower() for hint in VIRTUAL_ADAPTER_HINTS)
+        for ip in adapter.ips:
+            address = ip.ip if isinstance(ip.ip, str) else ip.ip[0]
+            if address not in candidates or address in keep:
+                continue
+            if address == primary or (not virtual and not address.startswith(LINK_LOCAL_V4)):
+                keep.append(address)
+    return keep or list(candidates)
+
+
+def _install_address_filter() -> None:
+    import aioice.ice
+    import ifaddr
+
+    original = aioice.ice.get_host_addresses
+    if getattr(original, "_uzakbaglan", False):
+        return
+
+    def useful_host_addresses(use_ipv4: bool, use_ipv6: bool) -> list[str]:
+        candidates = original(use_ipv4=use_ipv4, use_ipv6=use_ipv6)
+        try:
+            return filter_host_addresses(ifaddr.get_adapters(), candidates, primary_ipv4())
+        except Exception:  # ayıklama hiçbir zaman bağlantıyı engellemesin
+            log.exception("Adres ayıklama başarısız, tüm adresler kullanılacak")
+            return candidates
+
+    useful_host_addresses._uzakbaglan = True  # type: ignore[attr-defined]
+    aioice.ice.get_host_addresses = useful_host_addresses
+
+
 # ---------------------------------------------------------------- asyncio thread
 class _Runtime:
     """Tüm WebRTC işleri için tek, arka planda çalışan asyncio döngüsü."""
@@ -58,6 +110,7 @@ class _Runtime:
     _lock = threading.Lock()
 
     def __init__(self) -> None:
+        _install_address_filter()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="p2p-loop", daemon=True).start()
 
