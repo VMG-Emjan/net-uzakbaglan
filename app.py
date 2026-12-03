@@ -1,0 +1,239 @@
+"""UzakBağlan — ana pencere.
+
+Sol: bu bilgisayarın ID'si ve şifresi (paylaşmak için).
+Sağ: karşı tarafın ID'si ve şifresiyle bağlan.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import sys
+
+# Pencereli (--noconsole) exe'de stdout/stderr yoktur (None); yazmaya çalışan
+# kütüphaneler içe aktarılırken çöker. Diğer import'lardan ÖNCE boş çıktıya bağla.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+import tkinter as tk  # noqa: E402
+from tkinter import messagebox  # noqa: E402
+
+from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E402
+from common import UiDispatcher, enable_dpi_awareness, format_id, load_config, machine_id, save_config  # noqa: E402
+from host import HostCallbacks  # noqa: E402
+from viewer import ViewerCallbacks, ViewerClient, ViewerWindow  # noqa: E402
+
+BG = "#f4f6f9"
+ACCENT = "#1f6feb"
+PANEL = "#ffffff"
+MUTED = "#5b6573"
+
+
+class App:
+    def __init__(self) -> None:
+        enable_dpi_awareness()
+        self.root = tk.Tk()
+        self.root.title("UzakBağlan")
+        self.root.geometry("760x420")
+        self.root.configure(bg=BG)
+        self.root.protocol("WM_DELETE_WINDOW", self._quit)
+        self.ui = UiDispatcher(self.root)
+        self.machine_id = machine_id(load_config())
+        self.config = load_config()
+        self.host: HostChannels | None = None
+        self.viewer_window: ViewerWindow | None = None
+        self._build()
+        self._start_host()
+
+    # ---------------------------------------------------------------- arayüz
+    def _panel(self, parent, title: str) -> tk.Frame:
+        frame = tk.Frame(parent, bg=PANEL, padx=18, pady=14, highlightbackground="#dde2e8", highlightthickness=1)
+        tk.Label(frame, text=title, bg=PANEL, fg=ACCENT, font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        return frame
+
+    def _build(self) -> None:
+        self.banner = tk.Frame(self.root, bg="#c62828")
+        tk.Label(self.banner, text="⚠ Ekranınız şu an uzaktan görüntüleniyor ve kontrol ediliyor",
+                 bg="#c62828", fg="white", font=("Segoe UI", 10, "bold")).pack(side="left", padx=10, pady=6)
+        tk.Button(self.banner, text="Bağlantıyı kes", command=self._end_host_session).pack(side="right", padx=8)
+
+        body = tk.Frame(self.root, bg=BG, padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure((0, 1), weight=1, uniform="col")
+
+        left = self._panel(body, "Bu bilgisayar")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        tk.Label(left, text="ID", bg=PANEL, fg=MUTED).pack(anchor="w", pady=(10, 0))
+        self.id_var = tk.StringVar(value=format_id(self.machine_id))
+        tk.Entry(left, textvariable=self.id_var, font=("Segoe UI", 22, "bold"), relief="flat",
+                 state="readonly", readonlybackground=PANEL, width=14).pack(anchor="w")
+        tk.Label(left, text="Şifre", bg=PANEL, fg=MUTED).pack(anchor="w", pady=(8, 0))
+        row = tk.Frame(left, bg=PANEL)
+        row.pack(anchor="w", fill="x")
+        self.pw_var = tk.StringVar()
+        tk.Entry(row, textvariable=self.pw_var, font=("Consolas", 18), relief="flat",
+                 state="readonly", readonlybackground=PANEL, width=9).pack(side="left")
+        tk.Button(row, text="↻ Yenile", command=self._regen_password).pack(side="left", padx=6)
+        tk.Label(left, text="Bu bilgileri yalnızca güvendiğiniz kişiye verin.\nHer bağlantıda onayınız istenir.",
+                 bg=PANEL, fg=MUTED, justify="left", font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
+
+        right = self._panel(body, "Uzak bilgisayara bağlan")
+        right.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        tk.Label(right, text="Karşı tarafın ID'si", bg=PANEL, fg=MUTED).pack(anchor="w", pady=(10, 0))
+        self.partner_var = tk.StringVar()
+        tk.Entry(right, textvariable=self.partner_var, font=("Segoe UI", 16)).pack(anchor="w", fill="x")
+        tk.Label(right, text="Şifre", bg=PANEL, fg=MUTED).pack(anchor="w", pady=(8, 0))
+        self.partner_pw_var = tk.StringVar()
+        pw_entry = tk.Entry(right, textvariable=self.partner_pw_var, font=("Segoe UI", 16), show="•")
+        pw_entry.pack(anchor="w", fill="x")
+        pw_entry.bind("<Return>", lambda _e: self._connect())
+        self.connect_btn = tk.Button(right, text="Bağlan", bg=ACCENT, fg="white", font=("Segoe UI", 11, "bold"),
+                                     relief="flat", padx=20, pady=6, command=self._connect)
+        self.connect_btn.pack(anchor="e", pady=(14, 0))
+
+        bottom = tk.Frame(self.root, bg=BG, padx=14)
+        bottom.pack(fill="x", pady=(0, 10))
+        self.office_only_var = tk.BooleanVar(value=bool(self.config.get("office_only", False)))
+        tk.Checkbutton(bottom, text="Yalnızca ofis içi (internet kullanma)", variable=self.office_only_var,
+                       bg=BG, command=self._toggle_office_only).pack(side="left")
+        self.channels_var = tk.StringVar()
+        tk.Label(bottom, textvariable=self.channels_var, bg=BG, fg=MUTED).pack(side="right")
+        self.status_var = tk.StringVar(value="Başlatılıyor…")
+        tk.Label(self.root, textvariable=self.status_var, bg="#e8ecf1", fg="#333", anchor="w",
+                 padx=10).pack(fill="x", side="bottom")
+
+    def _set_status(self, text: str) -> None:
+        self.ui.call(lambda: self.status_var.set(text))
+
+    # ---------------------------------------------------------------- paylaşan taraf
+    def _start_host(self) -> None:
+        callbacks = HostCallbacks(
+            on_status=self._set_status,
+            on_registered=lambda _i: None,
+            on_password=lambda p: self.ui.call(lambda: self.pw_var.set(p)),
+            on_session=lambda active: self.ui.call(lambda: self._show_banner(active)),
+            ask_consent=lambda reply: self.ui.call(lambda: reply(self._ask_consent())),
+        )
+        self.host = HostChannels(self.machine_id, callbacks,
+                                 on_channels=lambda ready: self.ui.call(lambda: self._show_channels(ready)))
+        self.host.start(self.office_only_var.get())
+
+    def _show_channels(self, ready: dict[str, bool]) -> None:
+        parts = []
+        for name in (LAN, INTERNET):
+            if name in ready:
+                parts.append(f"{name}: {'● hazır' if ready[name] else '○ bağlanıyor…'}")
+            else:
+                parts.append(f"{name}: kapalı")
+        self.channels_var.set("   ".join(parts))
+        if any(ready.values()):
+            self.status_var.set("Hazır. ID ve şifreyi bağlanacak kişiye verin.")
+
+    def _ask_consent(self) -> bool:
+        self.root.deiconify()
+        self.root.lift()
+        return messagebox.askyesno(
+            "Bağlantı isteği",
+            "Biri doğru şifreyle bu bilgisayara bağlanmak istiyor.\n\n"
+            "İzin verirseniz ekranınızı görebilir, fare ve klavyenizi kullanabilir.\n\nİzin veriyor musunuz?",
+            icon="warning", default="no", parent=self.root)
+
+    def _show_banner(self, active: bool) -> None:
+        if active:
+            self.banner.pack(fill="x", side="top", before=self.root.winfo_children()[1])
+        else:
+            self.banner.pack_forget()
+
+    def _end_host_session(self) -> None:
+        if self.host:
+            self.host.end_current_session()
+
+    def _regen_password(self) -> None:
+        if self.host:
+            self.host.regenerate_password()
+
+    def _toggle_office_only(self) -> None:
+        office_only = self.office_only_var.get()
+        save_config({**load_config(), "office_only": office_only})
+        if self.host:
+            self.host.set_office_only(office_only)
+
+    # ---------------------------------------------------------------- bağlanan taraf
+    def _connect(self) -> None:
+        partner = "".join(ch for ch in self.partner_var.get() if ch.isdigit())
+        password = self.partner_pw_var.get().strip()
+        if len(partner) != 9 or not password:
+            messagebox.showwarning("Bağlan", "9 haneli ID ve şifreyi girin.")
+            return
+        if partner == self.machine_id:
+            messagebox.showwarning("Bağlan", "Bu, bu bilgisayarın kendi ID'si.")
+            return
+        if self.viewer_window is not None:
+            messagebox.showinfo("Bağlan", "Zaten bir uzak oturum açık.")
+            return
+        self.connect_btn.configure(state="disabled")
+        holder: dict = {}
+
+        def on_ready(_w: int, _h: int) -> None:
+            def open_window() -> None:
+                holder["window"] = ViewerWindow(self.root, client, self._viewer_closed)
+                self.viewer_window = holder["window"]
+            self.ui.call(open_window)
+
+        def on_frame(jpeg: bytes) -> None:
+            window = holder.get("window")
+            if window is None:
+                client.ack()
+                return
+            window.push_frame(jpeg)
+            self.ui.call(window.render_latest)
+
+        def on_error(message: str) -> None:
+            self.ui.call(lambda: messagebox.showerror("Bağlantı", message, parent=self.root))
+            self._set_status(message)
+
+        def on_closed() -> None:
+            def finish() -> None:
+                window = holder.get("window")
+                if window is not None:
+                    window.close()
+                self.connect_btn.configure(state="normal")
+            self.ui.call(finish)
+
+        link = viewer_link_factory(partner, self.office_only_var.get(), self._set_status)
+        client = ViewerClient(link, format_id(partner), password,
+                              ViewerCallbacks(self._set_status, on_ready, on_frame, on_error, on_closed))
+        client.start()
+
+    def _viewer_closed(self) -> None:
+        self.viewer_window = None
+        self.connect_btn.configure(state="normal")
+
+    # ---------------------------------------------------------------- çıkış
+    def _quit(self) -> None:
+        if self.host:
+            self.host.stop()
+        if self.viewer_window:
+            self.viewer_window.close()
+        self.root.destroy()
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+def setup_logging() -> None:
+    fmt = "%(asctime)s %(name)s %(levelname)s %(message)s"
+    if getattr(sys, "frozen", False):  # pencereli exe'de konsol yok: exe'nin yanına yaz
+        from common import CONFIG_PATH
+
+        logging.basicConfig(level=logging.INFO, format=fmt, encoding="utf-8",
+                            filename=CONFIG_PATH.with_name("uzakbaglan.log"), filemode="w")
+    else:
+        logging.basicConfig(level=logging.INFO, format=fmt)
+    logging.getLogger("aioice").setLevel(logging.WARNING)
+
+
+if __name__ == "__main__":
+    setup_logging()
+    App().run()
