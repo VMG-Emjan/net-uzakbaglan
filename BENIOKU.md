@@ -1,54 +1,54 @@
-# UzakBağlan — Ayrıntılı kullanım ve mimari
+# UzakBağlan — Detailed usage and architecture
 
-## Kullanım
+## Usage
 
-1. Her iki bilgisayarda `UzakBaglan.exe`'yi açın (62 MB'lık paket açıldığı için açılış ~8 sn sürer; ilk seferde antivirüs taraması bunu uzatabilir).
-2. Solda **Bu bilgisayar**: ID ve şifre. Bunları yalnızca güvendiğiniz kişiye verin. **↻ Yenile** şifreyi değiştirir.
-3. Sağda **Uzak bilgisayara bağlan**: karşı tarafın ID'si ve şifresi → **Bağlan**.
-4. Paylaşan tarafta onay penceresi çıkar. **Evet** denirse oturum başlar; pencerenin üstündeki kırmızı şeritten istenildiği an kesilir.
-5. Alttaki **Yalnızca ofis içi (internet kullanma)** işaretlenirse program hiçbir dış servise bağlanmaz.
+1. Open `UzakBaglan.exe` on both computers (startup takes ~8 s because the 62 MB package is unpacked; on first run an antivirus scan can make it longer).
+2. On the left, **Bu bilgisayar** (This computer): ID and password. Give these only to someone you trust. **↻ Yenile** (Refresh) changes the password.
+3. On the right, **Uzak bilgisayara bağlan** (Connect to remote computer): the other side's ID and password → **Bağlan** (Connect).
+4. A confirmation window appears on the sharing side. If **Evet** (Yes) is chosen, the session starts; it can be ended at any moment from the red banner at the top of the window.
+5. If **Yalnızca ofis içi (internet kullanma)** (Office only, don't use the internet) at the bottom is ticked, the program does not connect to any external service.
 
-Bağlanırken önce ofis ağında aranır (~1 sn); bulunamazsa internet üzerinden denenir (~3 sn). Sanal ağ kartları (Hyper-V, WSL, Bluetooth vb.) adres toplamadan ayıklanır; bu, bağlantıyı ~10 sn hızlandırır.
+When connecting, the office network is searched first (~1 s); if the peer is not found, the internet is tried (~3 s). Virtual network adapters (Hyper-V, WSL, Bluetooth, etc.) are excluded from address gathering; this speeds up the connection by ~10 s.
 
-Aynı bilgisayarda deneme: exe'yi **iki ayrı klasöre** kopyalayıp ikisini de açın (ID, exe'nin yanındaki `config.json`'da saklanır; aynı klasör = aynı ID).
+Testing on the same computer: copy the exe into **two separate folders** and open both (the ID is stored in `config.json` next to the exe; same folder = same ID).
 
-## Mimari
+## Architecture
 
 ```
-                 Ofis içi                                     İnternet
- ┌──────────┐  UDP 47888 "şu ID kimde?"  ┌──────────┐    ┌──────────┐   ntfy.sh (şifreli SDP)   ┌──────────┐
- │ Bağlanan │ ─────────────────────────► │ Paylaşan │    │ Bağlanan │ ◄───────────────────────► │ Paylaşan │
- │          │ ◄── ws://ip:port (doğrudan)│ (gömülü  │    │          │   STUN: stun.l.google.com │          │
- └──────────┘                            │  aracı)  │    └──────────┘ ══ WebRTC veri kanalı ══ └──────────┘
-                                         └──────────┘                    (doğrudan, DTLS)
+                 Office (LAN)                                 Internet
+ ┌──────────┐  UDP 47888 "who has ID?"   ┌──────────┐    ┌──────────┐   ntfy.sh (encrypted SDP) ┌──────────┐
+ │ Viewer   │ ─────────────────────────► │ Host     │    │ Viewer   │ ◄───────────────────────► │ Host     │
+ │          │ ◄── ws://ip:port (direct)  │(embedded │    │          │   STUN: stun.l.google.com │          │
+ └──────────┘                            │ relay)   │    └──────────┘ ══ WebRTC data channel ══ └──────────┘
+                                         └──────────┘                    (direct, DTLS)
 ```
 
-| Dosya | Görev |
+| File | Role |
 |---|---|
-| `app.py` | Tkinter ana pencere, onay penceresi, uyarı şeridi |
-| `channels.py` | Paylaşan tarafta iki kanalı birden açar; bağlanan tarafta "önce ofis, sonra internet" |
-| `host.py` | Paylaşan oturum: HMAC doğrulama, onay, ekran akışı (mss + JPEG), girdi uygulama (pynput) |
-| `viewer.py` | Bağlanan oturum ve uzak ekran penceresi |
-| `lan.py` | Gömülü aracı sunucu + UDP keşif |
-| `p2p.py` | WebRTC (aiortc) + ntfy.sh tanışma; websockets ile aynı arayüzü sunar |
-| `relay_server.py` | ID eşleştiren aracı (ofis içinde gömülü çalışır; istenirse ayrı sunucu olarak da) |
-| `common.py` | Şifre/HMAC, kalıcı ID, ayarlar, tuş eşleme, thread → UI köprüsü |
+| `app.py` | Tkinter main window, confirmation window, warning banner |
+| `channels.py` | On the sharing side, opens both channels at once; on the connecting side, "office first, then internet" |
+| `host.py` | Sharing session: HMAC verification, approval, screen streaming (mss + JPEG), applying input (pynput) |
+| `viewer.py` | Connecting session and the remote screen window |
+| `lan.py` | Embedded relay server + UDP discovery |
+| `p2p.py` | WebRTC (aiortc) + ntfy.sh introduction; exposes the same interface as websockets |
+| `relay_server.py` | Relay that matches IDs (runs embedded in the office; can also run as a separate server if desired) |
+| `common.py` | Password/HMAC, persistent ID, settings, key mapping, thread → UI bridge |
 
-Bütün kanallar aynı mesaj protokolünü taşır (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, JPEG kareleri), bu yüzden oturum mantığı kanaldan bağımsızdır.
+All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, JPEG frames), so the session logic is independent of the channel.
 
-## Güvenlik
+## Security
 
-- **Şifre:** ağda gönderilmez. Paylaşan rastgele *nonce* yollar, bağlanan `HMAC-SHA256(şifre, nonce)` döner.
-- **Onay:** şifre doğru olsa bile kullanıcı onaylamadan görüntü/girdi yok. Aynı anda tek oturum.
-- **Deneme sınırı:** 5 hatalı denemede şifre otomatik yenilenir.
-- **Girdi doğrulama:** bilinmeyen tuş/düğme reddedilir, koordinatlar kırpılır; oturum bitince basılı tuşlar bırakılır.
-- **ntfy.sh:** yalnızca birkaç saniyelik tanışma mesajları geçer, ID'den türetilen anahtarla AES-GCM ile şifrelidir. Görüntü, girdi ve şifre oradan geçmez; WebRTC kanalı ayrıca DTLS ile şifrelidir. ID'yi bilen biri tanışma mesajlarını açabilir (yalnızca IP adresleri görür), bağlanmak için yine şifre ve onay gerekir.
-- **Ofis içi** kanal şifrelenmemiş `ws://` kullanır (görüntü yerel ağda açık gider).
+- **Password:** never sent over the network. The sharing side sends a random *nonce*, and the connecting side returns `HMAC-SHA256(password, nonce)`.
+- **Approval:** even with the correct password, there is no image/input until the user approves. Only one session at a time.
+- **Attempt limit:** after 5 failed attempts the password is renewed automatically.
+- **Input validation:** unknown keys/buttons are rejected, coordinates are clamped; when the session ends, any pressed keys are released.
+- **ntfy.sh:** only introduction messages lasting a few seconds pass through it, encrypted with AES-GCM using a key derived from the ID. Image, input and password never go through it; the WebRTC channel is additionally encrypted with DTLS. Someone who knows the ID can open the introduction messages (they only see IP addresses); connecting still requires the password and approval.
+- The **office** channel uses unencrypted `ws://` (the image travels in the clear on the local network).
 
-## Bilinen sınırlar
+## Known limitations
 
-- Doğrudan bağlantı her ağda tutmaz (kabaca 10 denemede 1–2; simetrik NAT, CGNAT, bazı kurumsal güvenlik duvarları). Aracı (TURN) sunucu yok.
-- Ofis içi keşif yalnızca aynı alt ağda çalışır (VLAN'lar arası yayın geçmez).
-- Yalnızca birincil ekran; görüntü JPEG kareleriyle gider (~5–15 FPS).
-- Dosya aktarımı, pano paylaşımı, sohbet, Ctrl+Alt+Del yok; UAC / yönetici pencerelerine girdi gönderilemez.
-- Exe imzasız: SmartScreen "Bilinmeyen yayımcı" uyarısı verebilir.
+- A direct connection does not work on every network (roughly 1–2 in 10 attempts fail; symmetric NAT, CGNAT, some corporate firewalls). There is no relay (TURN) server.
+- Office discovery only works within the same subnet (broadcasts do not cross VLANs).
+- Primary screen only; the image is sent as JPEG frames (~5–15 FPS).
+- No file transfer, clipboard sharing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
+- The exe is unsigned: SmartScreen may show an "Unknown publisher" warning.

@@ -1,18 +1,18 @@
 # UzakBağlan
 
-Alpemix / AnyDesk benzeri, ID + şifreyle çalışan, tek exe'lik uzak masaüstü programı (Python).
+A single-exe remote desktop program (Python) in the style of Alpemix / AnyDesk, working with an ID + password.
 
-- Programı açan her bilgisayar kalıcı 9 haneli bir ID ve her açılışta yeni bir şifre alır; karşı tarafın ID'si ve şifresiyle bağlanılır.
-- **Ofis içi:** sunucu ve internet gerekmez; ID yerel ağda UDP yayınıyla bulunur, bağlantı doğrudan kurulur.
-- **İnternet:** kendi sunucunuz gerekmez; Google STUN ile dış adres öğrenilir, ntfy.sh üzerinden şifreli tanışılır, görüntü WebRTC ile doğrudan iki bilgisayar arasında akar.
-- Şifre ağda gönderilmez (HMAC ile kanıtlanır); şifre doğru olsa bile ekranı paylaşan kişi **onay vermeden** görüntü gitmez, fare/klavye çalışmaz; oturum boyunca kırmızı uyarı şeridi görünür.
+- Every computer that opens the program gets a permanent 9-digit ID and a new password on every launch; you connect using the other side's ID and password.
+- **Office (local network):** no server and no internet needed; the ID is found on the local network via UDP broadcast and the connection is made directly.
+- **Internet:** no server of your own needed; the public address is learned via Google STUN, the two sides are introduced through ntfy.sh (encrypted), and the screen streams directly between the two computers over WebRTC.
+- The password is never sent over the network (it is proven with HMAC); even if the password is correct, no image is sent and mouse/keyboard do not work until the person sharing the screen **gives approval**; a red warning banner stays visible for the whole session.
 
-## Çalıştırma
+## Running
 ```
 pip install -r requirements.txt
-python app.py              # uygulama
-python -m pytest -q tests  # testler (internet testi ntfy.sh'a erişemezse atlanır)
-python exe_derle.py        # tek exe: dist\UzakBaglan.exe
+python app.py              # application
+python -m pytest -q tests  # tests (the internet test is skipped if ntfy.sh is unreachable)
+python exe_derle.py        # single exe: dist\UzakBaglan.exe
 ```
 
-Ayrıntılı kullanım ve mimari: [BENIOKU.md](BENIOKU.md). Kaldığımız yer ve sıradaki işler: [DURUM.md](DURUM.md).
+Detailed usage and architecture: [BENIOKU.md](BENIOKU.md). Where we left off and next steps: [DURUM.md](DURUM.md).

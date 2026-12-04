@@ -1,36 +1,36 @@
-# Durum — kaldığımız yer ve sıradaki işler
+# Status — where we left off and next steps
 
-_Son güncelleme: 2026-12-03_
+_Last updated: 2026-12-03_
 
-## Biten
+## Done
 
-- [x] Aracı sunucu, ID + şifre, HMAC doğrulama, kullanıcı onayı, kırmızı uyarı şeridi
-- [x] Ekran akışı (mss + JPEG, ack ile hız ayarı), fare / tekerlek / klavye (Türkçe karakterler, Ctrl kısayolları)
-- [x] Kalıcı makine ID'si (`config.json`)
-- [x] **Ofis içi kanal:** gömülü aracı + UDP 47888 keşif, sunucusuz ve internetsiz
-- [x] **İnternet kanalı:** aiortc (WebRTC) + Google STUN + ntfy.sh şifreli tanışma, 60 KB parçalı veri kanalı
-- [x] Bağlanırken önce ofis, sonra internet; "Yalnızca ofis içi" seçeneği
-- [x] Hata düzeltmesi: ntfy akışını kapatmak 45 sn'ye kadar asyncio döngüsünü kilitliyordu (bağlantı 50 sn → 14 sn)
-- [x] Pencereli exe'de `stdout/stderr = None` çökmesine karşı koruma (`app.py` başı)
-- [x] `exe_derle.py` → tek exe `dist\UzakBaglan.exe` (62,5 MB, açılış ~8 sn)
-- [x] **Exe doğrulandı:** çalışan exe'ye iki kanaldan yanlış şifreyle bağlanıldı, ikisi de "Şifre yanlış" döndü (keşif + ntfy + WebRTC + HMAC zinciri exe içinde çalışıyor)
-- [x] **Bağlantı hızlandı:** sanal / link-local kartlar (Hyper-V, WSL, Wi-Fi Direct, Bluetooth, 169.254.x) ICE adres toplamasından ayıklanıyor; internete çıkılan asıl adres hep korunuyor, hiç adres kalmazsa tam listeye dönülüyor. Adres toplama 5,0 sn → 0,2 sn; exe'de internet bağlantısı 12,1 sn → 2,6 sn
-- [x] Testler: 15/15 geçiyor (~6 sn; gerçek ntfy.sh + STUN ile internet testi dahil)
+- [x] Relay server, ID + password, HMAC verification, user approval, red warning banner
+- [x] Screen streaming (mss + JPEG, rate control via ack), mouse / wheel / keyboard (Turkish characters, Ctrl shortcuts)
+- [x] Persistent machine ID (`config.json`)
+- [x] **Office channel:** embedded relay + UDP 47888 discovery, no server and no internet
+- [x] **Internet channel:** aiortc (WebRTC) + Google STUN + ntfy.sh encrypted introduction, 60 KB chunked data channel
+- [x] When connecting, office first, then internet; "Office only" option
+- [x] Bug fix: closing the ntfy stream blocked the asyncio loop for up to 45 s (connection 50 s → 14 s)
+- [x] Guard against the `stdout/stderr = None` crash in the windowed exe (top of `app.py`)
+- [x] `exe_derle.py` → single exe `dist\UzakBaglan.exe` (62.5 MB, startup ~8 s)
+- [x] **Exe verified:** connected to the running exe over both channels with a wrong password, and both returned "Şifre yanlış" (Wrong password) (the discovery + ntfy + WebRTC + HMAC chain works inside the exe)
+- [x] **Faster connection:** virtual / link-local adapters (Hyper-V, WSL, Wi-Fi Direct, Bluetooth, 169.254.x) are excluded from ICE address gathering; the actual address used to reach the internet is always kept, and if no address remains it falls back to the full list. Address gathering 5.0 s → 0.2 s; internet connection in the exe 12.1 s → 2.6 s
+- [x] Tests: 15/15 passing (~6 s; including the internet test with real ntfy.sh + STUN)
 
-## Kaldığımız yer
+## Where we left off
 
-Tek bilgisayarda yapılabilecek doğrulamalar bitti. **Sıradaki adım: iki gerçek bilgisayar arasında elle deneme.**
+The checks that can be done on a single computer are finished. **Next step: a manual test between two real computers.**
 
-- **Ofis içi:** aynı ağdaki iki bilgisayarda exe'yi açıp ID + şifreyle bağlan. Görüntü, fare, klavye (Türkçe karakter, Ctrl+C/V) ve "Bağlantıyı kes" düğmesini dene.
-- **İnternet:** farklı ağlardaki iki bilgisayar (ör. ofis ↔ ev ya da telefonun mobil erişim noktası). Bağlanamazsa hata metnini ve iki taraftaki `uzakbaglan.log` dosyasını not et.
-- İlk açılışta Windows Güvenlik Duvarı izin isteyebilir: "Özel ağlar" için izin ver (ofis içi keşif bunu gerektirir).
+- **Office:** open the exe on two computers on the same network and connect with ID + password. Try the image, mouse, keyboard (Turkish characters, Ctrl+C/V) and the "Bağlantıyı kes" (Disconnect) button.
+- **Internet:** two computers on different networks (e.g. office ↔ home, or a phone's mobile hotspot). If it cannot connect, note the error text and the `uzakbaglan.log` file on both sides.
+- On first launch, Windows Firewall may ask for permission: allow it for "Private networks" (office discovery requires this).
 
-## Sıradaki işler
+## Next steps
 
-1. **İki gerçek bilgisayarla deneme** (yukarıda).
-2. **Exe boyutu ve açılış süresi (~8 sn):** `av` (PyAV, ~35 MB) aiortc'nin zorunlu bağımlılığı. Ya PyInstaller `--onedir` + kurulum paketi (hızlı açılış), ya gereksiz codec'leri dışarıda bırakma denemesi.
-3. **Doğrudan bağlantı tutmayan ağlar:** isteğe bağlı TURN sunucusu (ör. coturn) ya da kendi aracı sunucumuza geri düşme (`relay_server.py` hazır).
-4. **Görüntü akıcılığı:** JPEG kareleri yerine WebRTC video izi (H.264/VP8); internet kanalında doğal.
-5. **Ofis içi kanalı şifrele:** `ws://` yerine kendinden imzalı `wss://` ya da HMAC'ten türetilen anahtarla kare şifreleme.
-6. Özellikler: pano paylaşımı, dosya aktarımı, çoklu monitör seçimi, sohbet.
-7. Dağıtım: kod imzalama sertifikası (SmartScreen / antivirüs uyarıları), sürüm numarası ve güncelleme denetimi.
+1. **Test with two real computers** (see above).
+2. **Exe size and startup time (~8 s):** `av` (PyAV, ~35 MB) is a required dependency of aiortc. Either PyInstaller `--onedir` + an installer (fast startup), or try leaving out unneeded codecs.
+3. **Networks where a direct connection does not work:** an optional TURN server (e.g. coturn) or falling back to our own relay server (`relay_server.py` is ready).
+4. **Smoother video:** a WebRTC video track (H.264/VP8) instead of JPEG frames; natural for the internet channel.
+5. **Encrypt the office channel:** self-signed `wss://` instead of `ws://`, or frame encryption with a key derived from the HMAC.
+6. Features: clipboard sharing, file transfer, multi-monitor selection, chat.
+7. Distribution: a code-signing certificate (SmartScreen / antivirus warnings), version number and update check.
