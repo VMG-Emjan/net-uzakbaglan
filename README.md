@@ -1,5 +1,7 @@
 # UzakBağlan
 
+> 🇹🇷 **Türkçe sürüm:** Bu projenin Türkçe belgeli hâli [Releases → Türkçe sürüm](https://github.com/VMG-Emjan/net-uzakbaglan/releases/tag/turkce) altında. *(A Turkish-language edition is available under Releases.)*
+
 A single-exe remote desktop program (Python) in the style of Alpemix / AnyDesk, working with an ID + password.
 
 - Every computer that opens the program gets a permanent 9-digit ID and a new password on every launch; you connect using the other side's ID and password.
