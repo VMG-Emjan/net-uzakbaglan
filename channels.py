@@ -14,7 +14,6 @@ from typing import Callable
 from common import LinkError
 from host import HostCallbacks, HostSession, PasswordBox, websocket_link
 from lan import DiscoveryResponder, EmbeddedRelay, discover
-from p2p import HostP2PLink, ViewerP2PLink
 
 log = logging.getLogger("channels")
 
@@ -77,6 +76,8 @@ class HostChannels:
         self._make_session(LAN, websocket_link(f"ws://127.0.0.1:{port}"))
 
     def _start_internet(self) -> None:
+        from p2p import HostP2PLink  # yalnız internet açıkken yüklenir (exe'de WebRTC yok)
+
         self._make_session(INTERNET, lambda: HostP2PLink(self.machine_id))
 
     def _stop_session(self, name: str) -> None:
@@ -118,6 +119,8 @@ def viewer_link_factory(partner_id: str, office_only: bool,
             raise LinkError("Bu ID ofis ağında bulunamadı. Karşı bilgisayarda program açık mı, "
                             "aynı ağda mısınız?")
         on_status("İnternet üzerinden bağlanılıyor (birkaç saniye sürebilir)…")
+        from p2p import ViewerP2PLink  # yalnız internet açıkken yüklenir (exe'de WebRTC yok)
+
         return ViewerP2PLink()
 
     return factory

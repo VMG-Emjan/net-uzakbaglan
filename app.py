@@ -1,4 +1,4 @@
-"""UzakBağlan — ana pencere.
+"""Ofis Uzaktan Bağlantı — ana pencere.
 
 Sol: bu bilgisayarın ID'si ve şifresi (paylaşmak için).
 Sağ: karşı tarafın ID'si ve şifresiyle bağlan.
@@ -20,7 +20,16 @@ import tkinter as tk  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
 from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E402
-from common import UiDispatcher, enable_dpi_awareness, format_id, load_config, machine_id, save_config  # noqa: E402
+from common import (  # noqa: E402
+    APP_NAME,
+    INTERNET_ENABLED,
+    UiDispatcher,
+    enable_dpi_awareness,
+    format_id,
+    load_config,
+    machine_id,
+    save_config,
+)
 from host import HostCallbacks  # noqa: E402
 from viewer import ViewerCallbacks, ViewerClient, ViewerWindow  # noqa: E402
 from video import unpack_frame  # noqa: E402
@@ -35,7 +44,7 @@ class App:
     def __init__(self) -> None:
         enable_dpi_awareness()
         self.root = tk.Tk()
-        self.root.title("UzakBağlan")
+        self.root.title(APP_NAME)
         self.root.geometry("760x420")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._quit)
@@ -95,9 +104,13 @@ class App:
 
         bottom = tk.Frame(self.root, bg=BG, padx=14)
         bottom.pack(fill="x", pady=(0, 10))
-        self.office_only_var = tk.BooleanVar(value=bool(self.config.get("office_only", False)))
-        tk.Checkbutton(bottom, text="Yalnızca ofis içi (internet kullanma)", variable=self.office_only_var,
-                       bg=BG, command=self._toggle_office_only).pack(side="left")
+        self.office_only_var = tk.BooleanVar(
+            value=not INTERNET_ENABLED or bool(self.config.get("office_only", False)))
+        if INTERNET_ENABLED:
+            tk.Checkbutton(bottom, text="Yalnızca ofis içi (internet kullanma)", variable=self.office_only_var,
+                           bg=BG, command=self._toggle_office_only).pack(side="left")
+        else:
+            tk.Label(bottom, text="Yalnızca ofis ağı · internete bağlanmaz", bg=BG, fg=MUTED).pack(side="left")
         self.channels_var = tk.StringVar()
         tk.Label(bottom, textvariable=self.channels_var, bg=BG, fg=MUTED).pack(side="right")
         self.status_var = tk.StringVar(value="Başlatılıyor…")
@@ -122,7 +135,7 @@ class App:
 
     def _show_channels(self, ready: dict[str, bool]) -> None:
         parts = []
-        for name in (LAN, INTERNET):
+        for name in ((LAN, INTERNET) if INTERNET_ENABLED else (LAN,)):
             if name in ready:
                 parts.append(f"{name}: {'● hazır' if ready[name] else '○ bağlanıyor…'}")
             else:

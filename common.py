@@ -15,6 +15,11 @@ from typing import Callable
 # .exe olarak çalışırken ayar dosyası exe'nin yanında durur (geçici klasörde değil)
 _APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CONFIG_PATH = _APP_DIR / "config.json"
+
+APP_NAME = "Ofis Uzaktan Bağlantı"
+# Şimdilik yalnızca ofis içi (yerel ağ) kullanım: internet kanalı (ntfy.sh + STUN + WebRTC,
+# p2p.py) kodda duruyor ama kapalı; program hiçbir dış servise bağlanmaz.
+INTERNET_ENABLED = False
 PASSWORD_ALPHABET = string.ascii_lowercase.replace("l", "").replace("o", "") + "23456789"
 PASSWORD_LENGTH = 6
 

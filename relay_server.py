@@ -126,7 +126,7 @@ async def run(host: str, port: int) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="UzakBağlan aracı sunucusu")
+    parser = argparse.ArgumentParser(description="Ofis Uzaktan Bağlantı aracı sunucusu")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()

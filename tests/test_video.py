@@ -233,3 +233,24 @@ def test_end_to_end_1080p_scrolling_reaches_30_fps(server_url, specs, capsys):
         print(f"\n  1080p kaydırma [{label}]: {fps:.1f} fps, {mbit:.1f} Mbit/s")
     assert fps >= MIN_ACCEPTABLE_FPS, f"{fps:.1f} fps (en az {MIN_ACCEPTABLE_FPS} bekleniyordu)"
     assert mbit < 10, f"bant genişliği çok yüksek: {mbit:.1f} Mbit/s"
+
+
+class StaticSource:
+    """Durağan ekran: yalnızca tam kare istenince kare verir (gerçek H.264 ile)."""
+
+    def __init__(self) -> None:
+        self._encoder = H264Encoder(640, 360, 1_000_000, specs=X264_ONLY)
+        self._frame = desktop_like(640, 360)
+
+    def next_packet(self, force_keyframe: bool):
+        return self._encoder.encode(self._frame, True) if force_keyframe else None
+
+
+def test_diagnose_static_screen_measures_forced_frames():
+    import diagnose
+
+    costs, sizes, decoded = diagnose._sample(StaticSource(), 0.5, force_all=False)
+    assert len(costs) == 1  # durağan ekranda yalnızca ilk kare
+    costs, sizes, decoded = diagnose._sample(StaticSource(), 0.5, force_all=True)
+    assert len(costs) >= diagnose.MIN_FRAMES * 0.5 / diagnose.DURATION_S * 4  # ~30 fps hızında
+    assert decoded == len(costs)

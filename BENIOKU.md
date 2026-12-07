@@ -1,14 +1,18 @@
-# UzakBağlan — Detailed usage and architecture
+# Ofis Uzaktan Bağlantı — Detailed usage and architecture
+
+> For now the program is used **only inside the office network**. The internet channel described below (STUN + ntfy.sh + WebRTC) is kept in the code but switched off (`INTERNET_ENABLED = False` in `common.py`) and is not included in the exe.
 
 ## Usage
 
-1. Open `UzakBaglan.exe` on both computers (startup takes ~8 s because the 66 MB package is unpacked; on first run an antivirus scan can make it longer).
+1. Open `OfisUzaktanBaglanti.exe` on both computers, which must be on the same office network (startup takes ~8 s because the 60 MB package is unpacked; on first run an antivirus scan can make it longer).
 2. On the left, **Bu bilgisayar** (This computer): ID and password. Give these only to someone you trust. **↻ Yenile** (Refresh) changes the password.
 3. On the right, **Uzak bilgisayara bağlan** (Connect to remote computer): the other side's ID and password → **Bağlan** (Connect).
 4. A confirmation window appears on the sharing side. If **Evet** (Yes) is chosen, the session starts; it can be ended at any moment from the red banner at the top of the window.
-5. If **Yalnızca ofis içi (internet kullanma)** (Office only, don't use the internet) at the bottom is ticked, the program does not connect to any external service.
+5. The bottom line reads **Yalnızca ofis ağı · internete bağlanmaz** (Office network only · does not connect to the internet): the program does not contact any external service.
 
-When connecting, the office network is searched first (~1 s); if the peer is not found, the internet is tried (~3 s). Virtual network adapters (Hyper-V, WSL, Bluetooth, etc.) are excluded from address gathering; this speeds up the connection by ~10 s.
+When connecting, the ID is searched for on the office network (~1 s). If it is not found, the program says so: check that the other computer has the program open and is on the same network (and the same subnet; broadcasts do not cross VLANs). On first launch Windows Firewall may ask for permission: allow it for **Private networks**.
+
+*(When the internet channel is enabled again: if the peer is not found on the office network, the internet is tried (~3 s). Virtual network adapters (Hyper-V, WSL, Bluetooth, etc.) are excluded from address gathering; this speeds up the connection by ~10 s.)*
 
 Testing on the same computer: copy the exe into **two separate folders** and open both (the ID is stored in `config.json` next to the exe; same folder = same ID).
 
@@ -52,7 +56,7 @@ Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (seq
 - **Measured (1080p, continuous scrolling, all on one computer):** office channel NVIDIA 30.3 fps / 4.0 Mbit/s, software 30.0 fps / 2.1 Mbit/s; internet (WebRTC) channel 30.0 fps / 4.0 Mbit/s; real Tk window at full screen 30–31 fps.
 - The top bar of the viewer window shows the live frame rate, bandwidth and encoder.
 
-**Diagnostics:** `UzakBaglan.exe --tani` measures how many fps capture + encoding can reach on this computer and writes the result to `tani.txt` next to the exe (it does not connect to the network).
+**Diagnostics:** `OfisUzaktanBaglanti.exe --tani` measures how many fps capture + encoding can reach on this computer (if the screen is static, it forces full frames and measures the worst case) and writes the result to `tani.txt` next to the exe (it does not connect to the network).
 
 ## Security
 
