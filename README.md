@@ -6,7 +6,7 @@ A single-exe remote desktop program (Python) for use **inside an office network*
 
 - Every computer that opens the program gets a permanent 9-digit ID and a new password on every launch; you connect using the other side's ID and password.
 - **Office network only:** no server and no internet needed; the ID is found on the local network via UDP broadcast and the connection is made directly. The program does not contact any external service, and the screen never leaves the local network.
-- **Video: 1080p, 30 fps, ~2–4 Mbit/s.** GPU screen capture via DXGI, H.264 encoding (NVIDIA → Intel → AMD → software; the first one that works), and a stream that adapts itself to the network.
+- **Video: 1080p, 30 fps, ~2–4 Mbit/s.** GPU screen capture via DXGI, H.264 encoding (NVIDIA → Intel → AMD → software; the first one that works), and a stream that adapts itself to the network. The remote mouse pointer is shown in its real shape (arrow, text cursor, hand…).
 - The password is never sent over the network (it is proven with HMAC); even if the password is correct, no image is sent and mouse/keyboard do not work until the person sharing the screen **gives approval**; a red warning banner stays visible for the whole session.
 - **Internet mode (currently disabled):** the code for connecting across networks (Google STUN + encrypted ntfy.sh introduction + WebRTC, `p2p.py`) stays in the repository and is tested, but it is switched off (`INTERNET_ENABLED = False` in `common.py`) and not included in the exe.
 

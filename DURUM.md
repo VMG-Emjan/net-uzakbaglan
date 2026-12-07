@@ -25,20 +25,21 @@ _Last updated: 2026-12-07 (office-only)_
 - [x] `--tani` mode (`diagnose.py`): writes to `tani.txt` whether capture + encoding on a computer is fast enough for 30 fps; verified inside the exe
 - [x] **Renamed to "Ofis Uzaktan Bağlantı" and switched to office-only use** (2026-12-07): window title, messages and exe (`OfisUzaktanBaglanti.exe`) renamed; the internet channel is off (`INTERNET_ENABLED = False`), the "Office only" checkbox is replaced by a fixed note, `p2p.py` is imported only when the internet channel is on, and WebRTC (aiortc, aioice, pylibsrtp, cryptography) is left out of the exe. Exe 65.9 MB → 60.4 MB; verified in the exe: office discovery + wrong-password rejection, and no ntfy / STUN / WebRTC activity in the log
 - [x] `--tani` on a static screen now forces full frames and measures the worst case (it previously measured a single frame)
-- [x] Single exe 60.4 MB; tests 30/30 (~16 s)
+- [x] **Remote mouse pointer (`cursor.py`):** the sharing side reads the pointer position and shape (GetCursorInfo + DrawIconEx); the shape is drawn on black and on white and transparency comes from the difference, so colour, monochrome and inverting pointers (text cursor) all work. Shapes are sent once (PNG, 180–650 B), positions only on change (≤ 30/s); shapes are resent when the viewer window opens. The viewer draws the pointer over the image at its real size with the hotspot at the exact position; its own pointer becomes a small dot. Checked visually in a real Tk window. Bug found on the way: an int16 overflow turned white pointer pixels black (fixed, covered by a test)
+- [x] Single exe; tests 46/46 (~16 s)
 
 ## Where we left off
 
 Every measurement that can be done on a single computer meets the target (30 fps). **Next step: a test between two real computers on the office network.**
 
 - First run `OfisUzaktanBaglanti.exe --tani` on the other computer: see which encoder is chosen and whether it says "30 fps için: YETERLİ" (sufficient for 30 fps).
-- Connect two computers on the same office network. Check the fps / Mbit/s values in the top bar, the mouse, keyboard (Turkish characters, Ctrl+C/V) and the "Bağlantıyı kes" (Disconnect) button. If something goes wrong, keep the `uzakbaglan.log` file from both sides.
+- Connect two computers on the same office network. Check the fps / Mbit/s values in the top bar, the remote pointer (does it follow and change shape over text, links, window edges?), the mouse, keyboard (Turkish characters, Ctrl+C/V) and the "Bağlantıyı kes" (Disconnect) button. If something goes wrong, keep the `uzakbaglan.log` file from both sides.
 - On first launch, Windows Firewall may ask for permission: allow it for "Private networks" (office discovery requires this).
 
 ## Next steps
 
 1. **Test with two real computers on the office network** (see above).
-2. **Remote mouse pointer:** DXGI does not draw the pointer into the image. The pointer position and shape should be sent separately and drawn in the viewer.
+2. **Animated pointers:** the busy / loading pointer is sent as a still image (its first frame); animation could be added if needed.
 3. **An even faster path (if needed):** dxcam's zero-copy view (`grab_view`) and passing D3D11 textures straight to NVENC to remove CPU copies; optional 60 fps.
 4. **Lower resolution on low bandwidth:** encode 720p instead of 1080p at the 1 Mbit/s step.
 5. **Exe size and startup time (~8 s):** PyInstaller `--onedir` + an installer, or leaving out unused codecs.

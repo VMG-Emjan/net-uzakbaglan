@@ -12,6 +12,7 @@ from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketExcepti
 from websockets.sync.client import connect
 
 from common import LinkError, auth_mac, key_token
+from cursor import MAX_CACHED_SHAPES, decode_shape, valid_position
 from video import VideoReceiver
 
 log = logging.getLogger("viewer")
@@ -30,6 +31,7 @@ class ViewerCallbacks:
     on_frame: Callable[[bytes], None]
     on_error: Callable[[str], None]
     on_closed: Callable[[], None]
+    on_cursor: Callable[[dict], None] | None = None  # cursor / cursor_shape mesajları (ağ thread'inden)
 
 
 class ViewerClient:
@@ -128,6 +130,9 @@ class ViewerClient:
         elif kind in ("error", "auth_failed", "denied"):
             self._fail(str(data.get("message", "Bağlantı kurulamadı.")))
             return False
+        elif kind in ("cursor", "cursor_shape"):
+            if self.cb.on_cursor is not None:
+                self.cb.on_cursor(data)
         elif kind == "peer_left":
             if not self._error_reported:
                 self.cb.on_status("Karşı taraf bağlantıyı kapattı.")
@@ -161,9 +166,15 @@ class ViewerWindow:
         tk.Label(bar, textvariable=self._stats_var, fg="#9fb3c8", bg=BAR_BG).pack(side="left", padx=14)
         tk.Button(bar, text="Bağlantıyı kes", command=self.close).pack(side="right", padx=8, pady=3)
 
-        self.canvas = tk.Canvas(self.top, bg="#111", highlightthickness=0, cursor="arrow")
+        # Uzak imleç görüntünün üstüne çizilir; yerel imleç küçük bir nokta olur (iki ok üst üste binmesin)
+        self.canvas = tk.Canvas(self.top, bg="#111", highlightthickness=0, cursor="dot")
         self.canvas.pack(fill="both", expand=True)
         self._image_id = self.canvas.create_image(0, 0, anchor="nw")
+        self._cursor_id = self.canvas.create_image(0, 0, anchor="nw", state="hidden")  # görüntünün üstünde
+        self._cursor_shapes: dict[int, tuple] = {}   # id → (PIL RGBA, hx, hy)
+        self._cursor_photos: dict[tuple, object] = {}  # (id, ölçek) → PhotoImage
+        self._cursor_state: dict | None = None
+        self._cursor_pending = False
         self._photo = None
         self._view = (0, 0, 1, 1)  # offset_x, offset_y, width, height
         self._latest = None
@@ -217,9 +228,65 @@ class ViewerWindow:
             self._photo = ImageTk.PhotoImage(image)
             self.canvas.itemconfigure(self._image_id, image=self._photo)
         self.canvas.coords(self._image_id, ox, oy)
-        self._view = (ox, oy, w, h)
+        if self._view != (ox, oy, w, h):
+            self._view = (ox, oy, w, h)
+            self._place_cursor()  # pencere boyutu değişti: imleç yeni ölçeğe
         self._rendered += 1
         self._update_stats()
+
+    # ---- uzak imleç
+    def push_cursor(self, message: dict) -> None:
+        """Ağ thread'inden: şekli çöz ve sakla ya da konumu güncelle; çizimi sıraya al."""
+        if self._closed:
+            return
+        if message.get("type") == "cursor_shape":
+            shape_id, decoded = message.get("id"), decode_shape(message)
+            if isinstance(shape_id, int) and decoded is not None:
+                if len(self._cursor_shapes) >= MAX_CACHED_SHAPES:
+                    self._cursor_shapes.clear()  # sınırsız büyümesin; gerekenler yeniden istenir
+                self._cursor_shapes[shape_id] = decoded
+            return
+        if not valid_position(message):
+            return
+        self._cursor_state = message
+        if not self._cursor_pending:
+            self._cursor_pending = True
+            self._schedule(self._place_cursor)
+
+    def _cursor_photo(self, shape_id: int, scale: float):
+        from PIL import Image, ImageTk
+
+        key = (shape_id, round(scale, 2))
+        photo = self._cursor_photos.get(key)
+        if photo is None:
+            image = self._cursor_shapes[shape_id][0]
+            size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+            if size != image.size:
+                image = image.resize(size, Image.LANCZOS)
+            if len(self._cursor_photos) >= MAX_CACHED_SHAPES:
+                self._cursor_photos.clear()
+            photo = self._cursor_photos[key] = ImageTk.PhotoImage(image)
+        return photo
+
+    def _place_cursor(self) -> None:
+        """Tk ana thread'inden: imleci görüntüyle aynı ölçekte, sıcak noktası doğru yere gelecek şekilde çiz."""
+        self._cursor_pending = False
+        state = self._cursor_state
+        if self._closed or state is None:
+            return
+        shape = self._cursor_shapes.get(state["id"])
+        if not state["visible"] or shape is None or self._photo is None:
+            self.canvas.itemconfigure(self._cursor_id, state="hidden")
+            return
+        ox, oy, w, h = self._view
+        # Görüntü küçültülse de imleç gerçek boyutunda kalır (küçülünce seçilmiyordu); büyütmede ölçeklenir
+        scale = max(w / self._remote_size[0], 1.0)
+        _image, hot_x, hot_y = shape
+        x = ox + state["x"] * (w - 1) - hot_x * scale
+        y = oy + state["y"] * (h - 1) - hot_y * scale
+        self.canvas.itemconfigure(self._cursor_id, image=self._cursor_photo(state["id"], scale), state="normal")
+        self.canvas.coords(self._cursor_id, round(x), round(y))
+        self.canvas.tag_raise(self._cursor_id)
 
     def _update_stats(self) -> None:
         now = time.monotonic()

@@ -208,6 +208,12 @@ class App:
             self.ui.call(lambda: messagebox.showerror("Bağlantı", message, parent=self.root))
             self._set_status(message)
 
+        def on_cursor(message: dict) -> None:
+            # Pencere açılmadan gelenler atlanır: pencere açılınca tam kare ister, paylaşan şekilleri yeniden yollar
+            window = holder.get("window")
+            if window is not None:
+                window.push_cursor(message)
+
         def on_closed() -> None:
             def finish() -> None:
                 window = holder.get("window")
@@ -218,7 +224,8 @@ class App:
 
         link = viewer_link_factory(partner, self.office_only_var.get(), self._set_status)
         client = ViewerClient(link, format_id(partner), password,
-                              ViewerCallbacks(self._set_status, on_ready, on_frame, on_error, on_closed))
+                              ViewerCallbacks(self._set_status, on_ready, on_frame, on_error, on_closed,
+                                              on_cursor=on_cursor))
         client.start()
 
     def _viewer_closed(self) -> None:

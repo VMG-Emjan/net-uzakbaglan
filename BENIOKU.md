@@ -33,6 +33,7 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 | `channels.py` | On the sharing side, opens both channels at once; on the connecting side, "office first, then internet" |
 | `host.py` | Sharing session: HMAC verification, approval, 30 fps streaming loop, applying input (pynput) |
 | `video.py` | Video pipeline: DXGI capture, H.264 encoder selection, frame header, send window, bitrate control, decoder |
+| `cursor.py` | Remote mouse pointer: reads the pointer position and shape on the sharing side (Windows API), message validation for the viewer |
 | `diagnose.py` | `--tani` mode: measures capture + encode capacity and writes it to `tani.txt` |
 | `viewer.py` | Connecting session and the remote screen window |
 | `lan.py` | Embedded relay server + UDP discovery |
@@ -40,7 +41,7 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 | `relay_server.py` | Relay that matches IDs (runs embedded in the office; can also run as a separate server if desired) |
 | `common.py` | Password/HMAC, persistent ID, settings, key mapping, thread → UI bridge |
 
-All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, `keyframe`, H.264 frames), so the session logic is independent of the channel.
+All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, `keyframe`, `cursor_shape`, `cursor`, H.264 frames), so the session logic is independent of the channel.
 
 ## Video pipeline (30 fps)
 
@@ -55,6 +56,13 @@ Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (seq
 - **Flow control:** the host keeps at most 4 unacknowledged frames (keeps 30 fps up to ~130 ms round trip). If the window fills up often, the bitrate steps down through 8 → 4 → 2 → 1 Mbit/s and climbs back when the network calms down.
 - **Measured (1080p, continuous scrolling, all on one computer):** office channel NVIDIA 30.3 fps / 4.0 Mbit/s, software 30.0 fps / 2.1 Mbit/s; internet (WebRTC) channel 30.0 fps / 4.0 Mbit/s; real Tk window at full screen 30–31 fps.
 - The top bar of the viewer window shows the live frame rate, bandwidth and encoder.
+
+**Remote mouse pointer:** DXGI images do not contain the pointer, so it travels separately:
+
+- `{"type": "cursor_shape", "id", "hx", "hy", "png"}`: once per pointer shape (a few hundred bytes). The shape is drawn twice, on black and on white, and transparency is derived from the difference; this works for colour, monochrome and inverting pointers (e.g. the text cursor, which becomes black with a white edge so it shows on any background).
+- `{"type": "cursor", "id", "x", "y", "visible"}`: only when the position, shape or visibility changes, at most 30 times per second, even when the screen itself does not change.
+- When the viewer window opens (keyframe request), the shapes are sent again. Like the image, pointer data is sent only after approval. If reading the pointer fails, only the pointer is turned off; screen sharing continues.
+- The viewer draws the pointer over the image with its hotspot at the exact position, at its real size even when the image is scaled down (it gets scaled up when the image is enlarged). Your own pointer becomes a small dot over the view so two arrows don't overlap.
 
 **Diagnostics:** `OfisUzaktanBaglanti.exe --tani` measures how many fps capture + encoding can reach on this computer (if the screen is static, it forces full frames and measures the worst case) and writes the result to `tani.txt` next to the exe (it does not connect to the network).
 
@@ -71,6 +79,6 @@ Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (seq
 
 - A direct connection does not work on every network (roughly 1–2 in 10 attempts fail; symmetric NAT, CGNAT, some corporate firewalls). There is no relay (TURN) server.
 - Office discovery only works within the same subnet (broadcasts do not cross VLANs).
-- Primary screen only. The remote mouse pointer is not drawn in the image (DXGI provides the pointer separately); your own pointer is visible in the window.
+- Primary screen only. If the pointer moves to another monitor on the sharing side, it disappears from the view until it comes back.
 - No file transfer, clipboard sharing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
 - The exe is unsigned: SmartScreen may show an "Unknown publisher" warning.

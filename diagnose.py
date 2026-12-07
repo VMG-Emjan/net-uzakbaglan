@@ -75,8 +75,22 @@ def measure(duration_s: float = DURATION_S) -> list[str]:
         f"Kare boyutu: ilk (tam kare) {sizes[0] / 1024:.0f} KB, sonrakiler medyan "
         f"{statistics.median(sizes[1:] or sizes) / 1024:.1f} KB",
         f"{TARGET_FPS} fps için: {verdict}",
+        cursor_line(),
     ]
     return lines
+
+
+def cursor_line() -> str:
+    """Uzak imleç bu bilgisayarda okunabiliyor mu (sistem okunun şekli)?"""
+    try:
+        import cursor
+
+        shape = cursor.render_cursor(cursor.system_cursor(cursor.IDC_ARROW))
+    except Exception as exc:  # imleç yoksa da tanı raporu tamamlansın
+        return f"Uzak imleç: OKUNAMADI ({type(exc).__name__}: {exc})"
+    if shape is None:
+        return "Uzak imleç: OKUNAMADI (boş şekil)"
+    return f"Uzak imleç: okunabiliyor (ok {shape.width}x{shape.height})"
 
 
 def run() -> None:

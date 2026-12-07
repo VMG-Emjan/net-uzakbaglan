@@ -17,6 +17,7 @@ from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketExcepti
 from websockets.sync.client import connect
 
 from common import is_valid_token, new_nonce, new_password, verify_mac
+from cursor import default_tracker
 from video import TARGET_FPS, Monitor, RateController, ScreenVideoSource, SendWindow, pack_frame
 
 log = logging.getLogger("host")
@@ -157,6 +158,7 @@ class HostSession:
         callbacks: HostCallbacks,
         capture_factory: Callable[[], VideoSource] = default_video_source,
         injector_factory: Callable[[Monitor], Injector] = InputInjector,
+        cursor_factory: Callable[[Monitor], object] | None = default_tracker,
         password_box: PasswordBox | None = None,
         busy_lock: threading.Lock | None = None,
         machine_id: str = "",
@@ -180,6 +182,8 @@ class HostSession:
         self._generation = 0
         self._window: SendWindow | None = None
         self._force_key = threading.Event()
+        self._cursor_factory = cursor_factory
+        self._cursor_reset = threading.Event()  # izleyici penceresi yenilendi: imleç şekillerini yeniden yolla
         self._ws = None
         self._injector: Injector | None = None
         self._stopped = threading.Event()
@@ -258,6 +262,7 @@ class HostSession:
                 window.acked(seq)
         elif kind == "keyframe":
             self._force_key.set()
+            self._cursor_reset.set()
         elif kind == "input":
             self._on_input(data)
 
@@ -335,7 +340,7 @@ class HostSession:
             self.cb.on_session(True)
             self.cb.on_status("Bağlı: ekranınız karşı tarafça görüntüleniyor.")
             self._force_key.set()
-            self._stream_loop(source, window, RateController(), generation)
+            self._stream_loop(source, window, RateController(), generation, self._open_cursor(mon))
         except Exception:
             log.exception("Görüntü akışı hatası")
             self._end_session(notify_relay=True)
@@ -345,9 +350,33 @@ class HostSession:
                 self._window = None
             source.close()
 
+    def _open_cursor(self, monitor: Monitor):
+        if self._cursor_factory is None:
+            return None
+        try:
+            return self._cursor_factory(monitor)
+        except Exception:  # imleç yoksa da ekran paylaşımı sürsün
+            log.exception("İmleç izleyici açılamadı")
+            return None
+
+    def _send_cursor(self, tracker):
+        """İmleç mesajlarını yollar. Hata olursa imleç kapanır (None döner), görüntü akışı sürer."""
+        if tracker is None:
+            return None
+        try:
+            if self._cursor_reset.is_set():
+                self._cursor_reset.clear()
+                tracker.reset()
+            for message in tracker.poll():
+                self._send(message)
+            return tracker
+        except Exception:
+            log.exception("İmleç okunamadı; bu oturumda imleç gönderimi kapatıldı")
+            return None
+
     def _stream_loop(self, source: VideoSource, window: SendWindow, rate: RateController,
-                     generation: int) -> None:
-        """Saniyede TARGET_FPS kez: pencerede yer varsa yakala, kodla, gönder."""
+                     generation: int, cursor=None) -> None:
+        """Saniyede TARGET_FPS kez: imleci yolla; pencerede yer varsa yakala, kodla, gönder."""
         seq = 0
         next_at = time.monotonic()
         while self._is_live(generation):
@@ -355,6 +384,7 @@ class HostSession:
             if delay > 0:
                 time.sleep(delay)
             next_at = max(next_at + FRAME_INTERVAL_S, time.monotonic())
+            cursor = self._send_cursor(cursor)  # ekran değişmese de imleç hareketi gitsin
             has_slot = window.wait_for_slot(SLOT_WAIT_S)
             new_bitrate = rate.update(window.blocked_s)
             if new_bitrate is not None:
