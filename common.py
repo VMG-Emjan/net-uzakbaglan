@@ -1,8 +1,6 @@
-"""Ortak yardımcılar: şifre, kimlik doğrulama, tuş eşleme, ayarlar."""
+"""Ortak yardımcılar: şifre, kalıcı ID, tuş eşleme, ayarlar (el sıkışma ve şifreleme: secure.py)."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import queue
@@ -19,9 +17,14 @@ CONFIG_PATH = _APP_DIR / "config.json"
 APP_NAME = "Ofis Uzaktan Bağlantı"
 # Şimdilik yalnızca ofis içi (yerel ağ) kullanım: internet kanalı (ntfy.sh + STUN + WebRTC,
 # p2p.py) kodda duruyor ama kapalı; program hiçbir dış servise bağlanmaz.
+# UYARI: p2p.py'deki tanışma şifrelemesi bir PAKE kullanana kadar bu açılmamalı (bkz. p2p.py, DURUM.md).
 INTERNET_ENABLED = False
+# Karışmayan 32 karakter (l, o, 0, 1 yok); 8 karakter = 40 bit, "abcd-2345" diye gösterilir
 PASSWORD_ALPHABET = string.ascii_lowercase.replace("l", "").replace("o", "") + "23456789"
-PASSWORD_LENGTH = 6
+PASSWORD_LENGTH = 8
+PASSWORD_GROUP = 4
+# Onay sorusu bu süre içinde cevaplanmazsa bağlantı reddedilir (paylaşan taraf meşgul kalmasın)
+CONSENT_TIMEOUT_S = 60
 
 log = logging.getLogger("uzakbaglan")
 
@@ -45,20 +48,9 @@ def new_password() -> str:
     return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_LENGTH))
 
 
-def new_nonce() -> str:
-    return secrets.token_hex(16)
-
-
-def auth_mac(password: str, nonce: str) -> str:
-    """Şifre ağa hiç gönderilmez; yalnızca nonce üzerinden HMAC gider."""
-    key = password.strip().lower().encode("utf-8")
-    return hmac.new(key, nonce.encode("ascii"), hashlib.sha256).hexdigest()
-
-
-def verify_mac(password: str, nonce: str, mac: object) -> bool:
-    if not isinstance(mac, str):
-        return False
-    return hmac.compare_digest(auth_mac(password, nonce), mac)
+def format_password(raw: str) -> str:
+    """Gösterim: "abcd2345" → "abcd-2345". Girişte tire / boşluk / büyük harf önemsizdir (secure.normalize_password)."""
+    return "-".join(raw[i : i + PASSWORD_GROUP] for i in range(0, len(raw), PASSWORD_GROUP))
 
 
 def format_id(raw: str) -> str:

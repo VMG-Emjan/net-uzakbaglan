@@ -1,4 +1,8 @@
-"""Bağlanan taraf: uzak ekranı gösterir, fare/klavye olaylarını gönderir."""
+"""Bağlanan taraf: uzak ekranı gösterir, fare/klavye olaylarını gönderir.
+
+El sıkışmadan (secure.py) sonra her oturum mesajı AES-256-GCM ile şifreli gider ve gelir;
+doğrulanamayan, tekrarlanan, sıra dışı ya da şifresiz bir oturum mesajı bağlantıyı keser.
+"""
 from __future__ import annotations
 
 import json
@@ -11,10 +15,11 @@ from typing import Callable
 from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketException
 from websockets.sync.client import connect
 
-from common import LinkError, auth_mac, key_token
+from common import LinkError, key_token
 from cursor import MAX_CACHED_SHAPES, decode_shape, valid_position
 from dragdrop import DropTarget
 from extras import SessionExtras, describe
+from secure import HandshakeError, ProtocolVersionError, SecureChannel, SecureChannelError, viewer_respond
 from transfer import FILE_TYPES
 from video import VideoReceiver
 
@@ -26,6 +31,10 @@ TK_BUTTONS = {1: "left", 2: "middle", 3: "right"}
 STATS_INTERVAL_S = 1.0
 CANCEL_REFRESH_MS = 500
 BAR_BG = "#1d2a3a"
+# Şifreli kanal kurulduktan sonra şifresiz kabul edilen mesajlar: aracı sunucunun "karşı taraf ayrıldı"sı,
+# ve ilk şifreli mesaj gelene kadar paylaşanın şifresiz red cevapları (yanlış şifrede anahtar ortak değildir)
+RELAY_CONTROL = ("peer_left",)
+HANDSHAKE_REPLIES = ("auth_failed", "error")
 STATUS_BG = "#16202c"
 
 
@@ -45,20 +54,25 @@ class ViewerClient:
 
     def __init__(self, link: str | Callable[[], object], partner_id: str, password: str,
                  callbacks: ViewerCallbacks,
-                 extras_factory: Callable[..., SessionExtras] | None = None) -> None:
+                 extras_factory: Callable[..., SessionExtras] | None = None,
+                 identity: dict | None = None) -> None:
+        # identity: paylaşan tarafa onay sorusunda gösterilecek {"name", "id"} (şifreli gider)
         # extras_factory: pano + dosya aktarımı; None = kapalı (testler). Uygulama default_extras verir.
         self._extras_factory = extras_factory
         self.extras: SessionExtras | None = None
         # link: sunucu adresi ya da bağlantı üreten fonksiyon (LinkError fırlatabilir)
         if isinstance(link, str):
             url = link
-            self._link_factory = lambda: connect(url, max_size=8 * 1024 * 1024, open_timeout=8)
+            self._link_factory = lambda: connect(url, max_size=8 * 1024 * 1024, open_timeout=8, compression=None)
         else:
             self._link_factory = link
         self.partner_id = partner_id
         self._password = password
         self.cb = callbacks
+        self._identity = dict(identity or {})
         self._ws = None
+        self._channel: SecureChannel | None = None
+        self._established = False  # şifreli kanaldan en az bir doğrulanmış mesaj geldi
         self._closing = threading.Event()
         self._error_reported = False
         self.remote_info: dict = {}  # auth_ok: width, height, encoder
@@ -71,21 +85,34 @@ class ViewerClient:
         self._close_extras()
         ws = self._ws
         if ws is not None:
-            try:
-                ws.send(json.dumps({"type": "unpair"}))
-            except ConnectionClosed:
-                pass
+            self._send_plain({"type": "unpair"})
             ws.close()
 
     def send(self, payload: dict) -> None:
-        self._send_raw(json.dumps(payload))
+        self._send_secure(payload)
 
-    def _send_raw(self, data: str | bytes) -> None:
+    def _send_raw(self, data: bytes) -> None:
+        self._send_secure(data)
+
+    def _send_secure(self, payload: dict | bytes) -> None:
+        """Oturum mesajı: yalnızca şifreli kanal kuruluysa gider, yoksa atılır (şifresiz asla)."""
+        ws, channel = self._ws, self._channel
+        if ws is None or channel is None:
+            return
+        try:
+            channel.send(ws.send, payload)
+        except ConnectionClosed:
+            pass
+        except SecureChannelError as exc:
+            log.warning("Şifreli gönderim başarısız: %s", exc)
+
+    def _send_plain(self, payload: dict) -> None:
+        """Aracı sunucu ve el sıkışma mesajları (connect, auth, unpair)."""
         ws = self._ws
         if ws is None:
             return
         try:
-            ws.send(data)
+            ws.send(json.dumps(payload))
         except ConnectionClosed:
             pass
 
@@ -124,13 +151,9 @@ class ViewerClient:
         try:
             with self._link_factory() as ws:
                 self._ws = ws
-                ws.send(json.dumps({"type": "connect", "id": self.partner_id}))
+                self._send_plain({"type": "connect", "id": self.partner_id})
                 for message in ws:
-                    if isinstance(message, bytes):
-                        extras = self.extras
-                        if extras is None or not extras.handle_bytes(message):  # dosya parçası değilse görüntü
-                            self.cb.on_frame(message)
-                    elif not self._handle(message):
+                    if not self._handle_message(message):
                         break
         except LinkError as exc:
             if not self._closing.is_set():
@@ -141,23 +164,86 @@ class ViewerClient:
         finally:
             self._close_extras()
             self._ws = None
+            channel, self._channel = self._channel, None
+            if channel is not None:
+                channel.close()
             self.cb.on_closed()
 
-    def _handle(self, raw: str) -> bool:
-        """False dönerse bağlantı kapatılır."""
+    def _handle_message(self, message: str | bytes) -> bool:
+        """Tek bir gelen mesaj; beklenmeyen bir hata bağlantıyı düzgünce kapatır (thread sessizce ölmez)."""
+        try:
+            return self._handle_plain(message) if isinstance(message, str) else self._handle_secure(message)
+        except Exception:
+            log.exception("Gelen mesaj işlenemedi; bağlantı kapatılıyor")
+            self._fail("Karşı taraftan beklenmeyen bir mesaj geldi; bağlantı kesildi.")
+            return False
+
+    def _handle_plain(self, raw: str) -> bool:
+        """Şifresiz metin: aracı sunucu ve el sıkışma. False dönerse bağlantı kapatılır."""
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
-            return True
-        if not isinstance(data, dict):
-            return True
-        kind = data.get("type")
+            data = None
+        kind = data.get("type") if isinstance(data, dict) else None
+        if kind == "peer_left":
+            if not self._error_reported:
+                self.cb.on_status("Karşı taraf bağlantıyı kapattı.")
+            return False
+        if self._channel is not None:
+            if not self._established and kind in HANDSHAKE_REPLIES:
+                self._fail(str(data.get("message", "Bağlantı kurulamadı.")))
+                return False
+            return self._security_failure(f"el sıkışmadan sonra şifresiz mesaj ({kind!r})")
         if kind == "paired":
             self.cb.on_status("Karşı tarafa ulaşıldı, doğrulanıyor…")
         elif kind == "challenge":
-            nonce = str(data.get("nonce", ""))
-            self.send({"type": "auth", "mac": auth_mac(self._password, nonce)})
-        elif kind == "auth_ok":
+            return self._on_challenge(data)
+        elif kind in ("error", "auth_failed", "denied"):
+            self._fail(str(data.get("message", "Bağlantı kurulamadı.")))
+            return False
+        return True
+
+    def _on_challenge(self, challenge: dict) -> bool:
+        try:
+            auth, channel = viewer_respond(self._password, challenge)
+        except ProtocolVersionError as exc:
+            self._fail(str(exc))
+            return False
+        except HandshakeError as exc:
+            self._fail(f"Bağlantı kurulamadı: {exc}")
+            return False
+        self._channel = channel
+        self._send_plain(auth)
+        self.send({**self._identity, "type": "hello"})  # şifreli kanaldaki ilk mesaj
+        self.cb.on_status("Şifre doğrulanıyor, karşı tarafın onayı bekleniyor…")
+        return True
+
+    def _security_failure(self, reason: str) -> bool:
+        log.warning("Güvenlik denetimi başarısız, bağlantı kesiliyor: %s", reason)
+        self._fail(f"Güvenlik denetimi başarısız, bağlantı kesildi: {reason}")
+        return False
+
+    def _handle_secure(self, frame: bytes) -> bool:
+        channel = self._channel
+        if channel is None:
+            log.debug("Şifreli kanal kurulmadan ikili mesaj geldi (ör. yanlış şifreden sonra hello); yok sayıldı")
+            return True
+        try:
+            message = channel.open_message(frame)
+        except SecureChannelError as exc:
+            return self._security_failure(str(exc))
+        self._established = True
+        if isinstance(message, bytes):
+            extras = self.extras
+            if extras is None or not extras.handle_bytes(message):  # dosya parçası değilse görüntü
+                self.cb.on_frame(message)
+            return True
+        return self._dispatch(message)
+
+    def _dispatch(self, data: dict) -> bool:
+        """Şifreli kanaldan gelen, doğrulanmış JSON mesajı. False dönerse bağlantı kapatılır."""
+        kind = data.get("type")
+        if kind == "auth_ok":
             self.remote_info = data
             self._open_extras()  # pano + dosya aktarımı yalnızca onaydan sonra
             self.cb.on_status("Şifre doğru, karşı tarafın onayı alındı.")
@@ -171,10 +257,6 @@ class ViewerClient:
         elif kind == "clipboard" or kind in FILE_TYPES:
             if self.extras is not None:
                 self.extras.handle(data)
-        elif kind == "peer_left":
-            if not self._error_reported:
-                self.cb.on_status("Karşı taraf bağlantıyı kapattı.")
-            return False
         return True
 
 

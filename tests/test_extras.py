@@ -7,6 +7,7 @@ import os
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ from clipboard import MAX_TEXT_CHARS, ClipboardSync  # noqa: E402
 from extras import SessionExtras, describe  # noqa: E402
 from test_end_to_end import FakeCapture, FakeInjector, server_url, wait_for  # noqa: E402,F401
 from transfer import TransferManager, safe_name, unique_path  # noqa: E402
+
+LAN_CHUNK_DELAY_S = 0.005  # 64 KB / ~100 Mbit/s
 
 
 # ---------------------------------------------------------------- yardımcılar
@@ -232,7 +235,12 @@ def test_files_and_clipboard_end_to_end_while_video_keeps_flowing(server_url, tm
     host_events, viewer_events, frames = [], [], []
 
     def host_extras(send_json, send_bytes, on_event):
-        return SessionExtras(send_json, send_bytes, on_event, host_clip, tmp_path / "host_in")
+        extras = SessionExtras(send_json, send_bytes, on_event, host_clip, tmp_path / "host_in")
+        # Gerçek ağ hızı: localhost'ta (sıkıştırma kapalı) 5 MB ~0,1 sn'de biter ve "aktarım sürerken
+        # görüntü akıyor mu?" sorusu ölçülemez. ~100 Mbit/s ofis ağı: 64 KB parça başına ~5 ms.
+        receive = extras.handle_bytes
+        extras.handle_bytes = lambda data: (time.sleep(LAN_CHUNK_DELAY_S), receive(data))[1]
+        return extras
 
     def viewer_extras(send_json, send_bytes, on_event):
         return SessionExtras(send_json, send_bytes, on_event, viewer_clip, tmp_path / "viewer_in")

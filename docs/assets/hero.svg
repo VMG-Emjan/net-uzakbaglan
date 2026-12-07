@@ -3,14 +3,14 @@
 <rect x="40" y="110" width="220" height="130" rx="12" fill="#243b55" stroke="#4a6fa5"/>
 <text x="150" y="150" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">Viewer</text>
 <text x="150" y="178" text-anchor="middle" fill="#a9bcd0" font-size="13">enters ID + password</text>
-<text x="150" y="196" text-anchor="middle" fill="#a9bcd0" font-size="13">HMAC proof, no password</text>
+<text x="150" y="196" text-anchor="middle" fill="#a9bcd0" font-size="13">password proof, never sent</text>
 <rect x="390" y="110" width="220" height="130" rx="12" fill="#243b55" stroke="#f4c430"/>
 <text x="500" y="150" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">Office LAN</text>
 <text x="500" y="178" text-anchor="middle" fill="#a9bcd0" font-size="13">UDP 47888 discovery</text>
-<text x="500" y="196" text-anchor="middle" fill="#a9bcd0" font-size="13">direct ws:// connection</text>
+<text x="500" y="196" text-anchor="middle" fill="#a9bcd0" font-size="13">AES-256-GCM encrypted session</text>
 <rect x="740" y="110" width="220" height="130" rx="12" fill="#243b55" stroke="#4a6fa5"/>
 <text x="850" y="150" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">Host</text>
-<text x="850" y="178" text-anchor="middle" fill="#a9bcd0" font-size="13">approval dialog + red banner</text>
+<text x="850" y="178" text-anchor="middle" fill="#a9bcd0" font-size="13">approval + always-on-top banner</text>
 <text x="850" y="196" text-anchor="middle" fill="#a9bcd0" font-size="13">DXGI capture · H.264</text>
 <line x1="262" y1="175" x2="378" y2="175" stroke="#8fb3d9" stroke-width="2" marker-end="url(#a)"/>
 <text x="320" y="165" text-anchor="middle" fill="#8fb3d9" font-size="12">who has ID?</text>

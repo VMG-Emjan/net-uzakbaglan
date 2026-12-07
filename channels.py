@@ -13,7 +13,7 @@ from typing import Callable
 
 from common import LinkError
 from host import HostCallbacks, HostSession, PasswordBox, websocket_link
-from lan import DiscoveryResponder, EmbeddedRelay, discover
+from lan import ADDRESS_REFRESH_S, DiscoveryResponder, EmbeddedRelay, configured_networks, discover, lan_bind_addresses
 
 log = logging.getLogger("channels")
 
@@ -34,6 +34,9 @@ class HostChannels:
         self._sessions: dict[str, HostSession] = {}
         self._relay: EmbeddedRelay | None = None
         self._responder: DiscoveryResponder | None = None
+        self._networks = configured_networks()
+        self._listening: tuple = ((), ())
+        self._stopped = threading.Event()
 
     # ---- kanal başlatma
     def start(self, office_only: bool) -> None:
@@ -64,21 +67,53 @@ class HostChannels:
         session.start()
 
     def _start_lan(self) -> None:
+        self._networks = configured_networks()
+        relay = EmbeddedRelay(self._networks)
         try:
-            self._relay = EmbeddedRelay()
-            port = self._relay.start()
-            self._responder = DiscoveryResponder(self.machine_id, port)
-            self._responder.start()
+            port = relay.start()
+            responder = DiscoveryResponder(self.machine_id, port, self._networks)
+            responder.start(relay.addresses)
         except OSError as exc:
+            relay.stop()
             log.warning("Ofis içi kanal açılamadı: %s", exc)
             self.cb.on_status(f"Ofis içi kanal açılamadı: {exc}")
             return
+        self._relay, self._responder = relay, responder
+        self._listening = (tuple(relay.addresses), tuple(responder.addresses))
+        log.info("Yalnız yerel ağ adreslerinde dinleniyor: %s (port %d); keşif: %s",
+                 ", ".join(relay.addresses), port, ", ".join(responder.addresses))
+        threading.Thread(target=self._watch_addresses, name="lan-addresses", daemon=True).start()
         self._make_session(LAN, websocket_link(f"ws://127.0.0.1:{port}"))
+
+    def refresh_addresses(self) -> list[str]:
+        """Bir tur: istenen yerel ağ adreslerinde dinle (açılamayanları yeniden dene, kaybolanları
+        bağlantılarıyla kapat); keşfi yalnız aracı sunucunun gerçekten dinlediği adreslerde cevapla.
+        Keşfin cevap verdiği adresleri döner."""
+        relay, responder = self._relay, self._responder
+        if relay is None or responder is None:
+            return []
+        bound = relay.update_addresses(lan_bind_addresses(self._networks))
+        answering = responder.update_addresses(bound)
+        listening = (tuple(bound), tuple(answering))
+        if listening != self._listening:
+            log.info("Yerel ağ dinleyicileri güncellendi: %s → aracı %s, keşif %s",
+                     self._listening, bound, answering)
+            self._listening = listening
+        return answering
+
+    def _watch_addresses(self) -> None:
+        """Ağ kartı / DHCP adresi değişirse ya da bir adres önce açılamadıysa, her turda yeniden dener."""
+        while not self._stopped.wait(ADDRESS_REFRESH_S):
+            try:
+                self.refresh_addresses()
+            except Exception:  # izleyici hiç durmasın
+                log.exception("Yerel ağ adresleri güncellenemedi")
 
     def _start_internet(self) -> None:
         from p2p import HostP2PLink  # yalnız internet açıkken yüklenir (exe'de WebRTC yok)
 
-        self._make_session(INTERNET, lambda: HostP2PLink(self.machine_id))
+        # tanışma anahtarı şifreden türer: her teklifte güncel şifre okunur
+        self._make_session(INTERNET, lambda: HostP2PLink(self.machine_id, lambda: self.passwords.value))
 
     def _stop_session(self, name: str) -> None:
         session = self._sessions.pop(name, None)
@@ -109,6 +144,7 @@ class HostChannels:
         self.passwords.regenerate()
 
     def stop(self) -> None:
+        self._stopped.set()
         for name in list(self._sessions):
             self._stop_session(name)
         if self._responder is not None:
@@ -118,8 +154,8 @@ class HostChannels:
 
 
 def viewer_link_factory(partner_id: str, office_only: bool,
-                        on_status: Callable[[str], None]) -> Callable[[], object]:
-    """ViewerClient için: önce ofis ağı, sonra internet."""
+                        on_status: Callable[[str], None], password: str = "") -> Callable[[], object]:
+    """ViewerClient için: önce ofis ağı, sonra internet (password: internet tanışma anahtarı için)."""
 
     def factory():
         on_status("Ofis ağında aranıyor…")
@@ -134,6 +170,6 @@ def viewer_link_factory(partner_id: str, office_only: bool,
         on_status("İnternet üzerinden bağlanılıyor (birkaç saniye sürebilir)…")
         from p2p import ViewerP2PLink  # yalnız internet açıkken yüklenir (exe'de WebRTC yok)
 
-        return ViewerP2PLink()
+        return ViewerP2PLink(password)
 
     return factory

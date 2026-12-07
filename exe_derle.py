@@ -21,8 +21,9 @@ HIDDEN_IMPORTS = (
 COLLECT_ALL = ("av", "dxcam", "comtypes")
 EXCLUDES = (
     "cv2",  # dxcam "numpy" işleme yolunu kullanıyoruz; OpenCV gereksiz ve exe'yi ~60 MB büyütür
-    # Şimdilik yalnız ofis içi kullanım: internet kanalı (WebRTC, p2p.py) exe'ye girmez
-    "p2p", "aiortc", "aioice", "pylibsrtp", "cryptography",
+    # Şimdilik yalnız ofis içi kullanım: internet kanalı (WebRTC, p2p.py) exe'ye girmez.
+    # "cryptography" artık exe'de: ofis içi oturum şifrelemesi (secure.py) onu kullanır.
+    "p2p", "aiortc", "aioice", "pylibsrtp",
 )
 
 

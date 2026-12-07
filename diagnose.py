@@ -1,6 +1,7 @@
 """Tanı modu: `OfisUzaktanBaglanti.exe --tani`
 
-Bu bilgisayarda ekran yakalama ve H.264 kodlamanın 30 fps'e yetip yetmediğini ölçer;
+Bu bilgisayarda ekran yakalama ve H.264 kodlamanın 30 fps'e yetip yetmediğini ölçer,
+oturum şifrelemesinin (secure.py, cryptography paketi) çalıştığını yerel bir denemeyle doğrular;
 sonucu exe'nin yanındaki tani.txt dosyasına yazar. Ağa bağlanmaz.
 """
 from __future__ import annotations
@@ -81,6 +82,26 @@ def measure(duration_s: float = DURATION_S) -> list[str]:
     return lines
 
 
+def encryption_line() -> str:
+    """Oturum şifrelemesi bu kurulumda çalışıyor mu? (cryptography paketi exe'de var mı; yerel deneme, ağ yok)"""
+    try:
+        import cryptography
+
+        from secure import PROTOCOL_VERSION, HostHandshake, viewer_respond
+
+        started = time.perf_counter()
+        handshake = HostHandshake()
+        auth, viewer = viewer_respond("tani12", handshake.challenge())
+        host = handshake.verify("tani12", auth)
+        if host is None or host.open_message(viewer.seal_json({"type": "tani"})) != {"type": "tani"}:
+            return "Oturum şifrelemesi: ÇALIŞMIYOR (deneme mesajı açılamadı)"
+        took_ms = (time.perf_counter() - started) * 1000
+    except Exception as exc:  # şifreleme yoksa program bağlantı kuramaz: raporda açıkça görünsün
+        return f"Oturum şifrelemesi: ÇALIŞMIYOR ({type(exc).__name__}: {exc})"
+    return (f"Oturum şifrelemesi: çalışıyor (protokol {PROTOCOL_VERSION}, AES-256-GCM, X25519 + scrypt + HKDF-SHA256, "
+            f"cryptography {cryptography.__version__}, el sıkışma {took_ms:.0f} ms)")
+
+
 def clipboard_line() -> str:
     """Pano okunabiliyor mu? (Yalnızca okur; panonun içeriğine dokunmaz ve rapora yazmaz.)"""
     try:
@@ -114,6 +135,7 @@ def run() -> None:
     except Exception as exc:  # tanı aracı her durumda bir rapor bırakmalı
         log.exception("Tanı başarısız")
         lines = ["Ofis Uzaktan Bağlantı tanı raporu", f"HATA: {type(exc).__name__}: {exc}"]
+    lines.append(encryption_line())
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
         from tkinter import Tk, messagebox

@@ -1,8 +1,10 @@
 """Paylaşan taraf: ekranı gönderir, gelen fare/klavye olaylarını uygular.
 
-Güvenlik: karşı taraf önce şifreyi (HMAC ile) kanıtlamalı, ardından bu
-bilgisayardaki kullanıcı bağlantıyı açıkça onaylamalıdır. Onaydan önce
-hiçbir görüntü gönderilmez, hiçbir girdi uygulanmaz.
+Güvenlik: karşı taraf önce şifreyi kanıtlamalı (secure.py: X25519 + scrypt + HKDF,
+şifre ağa gitmez), ardından bu bilgisayardaki kullanıcı bağlantıyı açıkça onaylamalıdır.
+Onaydan önce hiçbir görüntü gönderilmez, hiçbir girdi uygulanmaz. El sıkışmadan sonra
+her oturum mesajı AES-256-GCM ile şifrelidir; doğrulanamayan ya da şifresiz bir oturum
+mesajı oturumu kapatır.
 """
 from __future__ import annotations
 
@@ -16,9 +18,19 @@ from typing import Callable, Protocol
 from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketException
 from websockets.sync.client import connect
 
-from common import is_valid_token, new_nonce, new_password, verify_mac
+from common import CONSENT_TIMEOUT_S, is_valid_token, new_password
 from cursor import default_tracker
 from extras import SessionExtras, describe
+from secure import (
+    HandshakeError,
+    HostHandshake,
+    ProtocolVersionError,
+    SecureChannel,
+    SecureChannelError,
+    peer_version_problem,
+    remote_version,
+    version_problem,
+)
 from transfer import FILE_TYPES
 from video import TARGET_FPS, Monitor, RateController, ScreenVideoSource, SendWindow, pack_frame
 
@@ -30,6 +42,12 @@ SLOT_WAIT_S = 0.25     # pencere doluyken oturumun hâlâ sürdüğünü bu aral
 MAX_AUTH_FAILURES = 5
 MAX_SCROLL = 10
 MOUSE_BUTTONS = ("left", "right", "middle")
+MAX_PEER_NAME = 64
+# Şifreli kanal kurulduktan sonra şifresiz kabul edilen tek mesaj: aracı sunucunun "karşı taraf ayrıldı"sı.
+# ("registered" yalnızca bağlantının başında, bir kez ve hiçbir eş bağlı değilken kabul edilir.)
+RELAY_CONTROL = ("peer_left",)
+HANDSHAKE_TIMEOUT_S = 10.0  # challenge → auth → hello bu sürede bitmezse istek reddedilir (meşgul kalınmaz)
+CONSENT_BACKSTOP_S = CONSENT_TIMEOUT_S + 5.0  # onay penceresi kendi süresinde cevap vermezse yedek zaman aşımı
 
 
 class VideoSource(Protocol):
@@ -118,6 +136,8 @@ class HostCallbacks:
     ask_consent: Callable[[Callable[[bool], None]], None]
     # pano / dosya olayları: (tür, bilgi) — "progress", "sent", "received", "failed", "clipboard_in/out"
     on_transfer: Callable[[str, dict], None] | None = None
+    # bağlanan bilgisayarın kendini tanıtması {"name", "id"} (onay sorusundan hemen önce; doğrulanmamış bilgi)
+    on_peer: Callable[[dict], None] | None = None
 
 
 class PasswordBox:
@@ -144,7 +164,17 @@ LinkFactory = Callable[[], object]  # with/send/iterasyon/close destekleyen bağ
 
 
 def websocket_link(server_url: str) -> LinkFactory:
-    return lambda: connect(server_url, max_size=8 * 1024 * 1024, open_timeout=8)
+    # Sıkıştırma kapalı: oturum mesajları şifreli (ve H.264 zaten sıkışık), deflate yalnızca CPU harcar
+    return lambda: connect(server_url, max_size=8 * 1024 * 1024, open_timeout=8, compression=None)
+
+
+def peer_identity(message: dict) -> dict:
+    """hello mesajındaki ad / ID'yi güvenli biçime getirir (karşı tarafın beyanı, doğrulanmaz)."""
+    name = message.get("name")
+    name = "".join(ch for ch in name if ch.isprintable()).strip()[:MAX_PEER_NAME] if isinstance(name, str) else ""
+    raw_id = message.get("id")
+    peer_id = raw_id if isinstance(raw_id, str) and len(raw_id) == 9 and raw_id.isascii() and raw_id.isdigit() else ""
+    return {"name": name, "id": peer_id}
 
 
 def _clamp01(value: object) -> float | None:
@@ -154,7 +184,8 @@ def _clamp01(value: object) -> float | None:
 
 
 class HostSession:
-    IDLE, CHALLENGED, AWAITING_CONSENT, STREAMING = "idle", "challenged", "consent", "streaming"
+    IDLE, CHALLENGED, AUTHENTICATED, AWAITING_CONSENT, STREAMING = (
+        "idle", "challenged", "authenticated", "consent", "streaming")
 
     def __init__(
         self,
@@ -179,11 +210,15 @@ class HostSession:
         # Aynı anda tek oturum: ofis içi ve internet kanalları bu kilidi paylaşır
         self._busy = busy_lock or threading.Lock()
         self._holding_busy = False
+        self._busy_guard = threading.Lock()  # zamanlayıcı ve alma thread'i aynı anda bırakmaya çalışabilir
+        self._registered = False
         self._capture_factory = capture_factory
         self._injector_factory = injector_factory
         self._lock = threading.Lock()
         self._state = self.IDLE
-        self._nonce = ""
+        self._handshake: HostHandshake | None = None
+        self._channel: SecureChannel | None = None  # el sıkışmadan sonra: tüm oturum mesajları şifreli
+        self.peer_info: dict = {}
         self._failures = 0
         self._generation = 0
         self._window: SendWindow | None = None
@@ -216,18 +251,56 @@ class HostSession:
     def regenerate_password(self) -> None:
         self._password_box.regenerate()
 
+    def _acquire_busy(self) -> bool:
+        with self._busy_guard:
+            if not self._holding_busy and not self._busy.acquire(blocking=False):
+                return False
+            self._holding_busy = True
+            return True
+
     def _release_busy(self) -> None:
-        if self._holding_busy:
-            self._holding_busy = False
-            self._busy.release()
+        with self._busy_guard:
+            if self._holding_busy:
+                self._holding_busy = False
+                self._busy.release()
+
+    def _drop_channel(self) -> None:
+        """self._lock altında çağrılır: kanalı kapatır, eski oturumun thread'leri artık gönderemez."""
+        if self._channel is not None:
+            self._channel.close()
+        self._channel = None
+
+    @staticmethod
+    def _timer(delay_s: float, fn, *args) -> None:
+        timer = threading.Timer(delay_s, fn, args)
+        timer.daemon = True
+        timer.start()
 
     # ---- ağ
-    def _send(self, payload: dict | bytes) -> None:
+    def _send(self, payload: dict | bytes, channel: SecureChannel | None = None) -> None:
+        """Oturum mesajı: yalnızca şifreli kanal kuruluysa gider, yoksa atılır (şifresiz asla).
+
+        channel: oturuma bağlı gönderenler (akış thread'i, imleç, pano / dosya) kendi oturumlarının kanalını
+        verir; o oturum bitince kanal kapalıdır ve mesaj yeni oturuma sızmadan atılır.
+        """
+        ws = self._ws
+        channel = channel or self._channel
+        if ws is None or channel is None:
+            return
+        try:
+            channel.send(ws.send, payload)
+        except ConnectionClosed:
+            log.info("Gönderim sırasında bağlantı kapandı")
+        except SecureChannelError as exc:
+            log.warning("Şifreli gönderim başarısız: %s", exc)
+
+    def _send_plain(self, payload: dict) -> None:
+        """Aracı sunucu ve el sıkışma mesajları (register, unpair, challenge, auth_failed, error)."""
         ws = self._ws
         if ws is None:
             return
         try:
-            ws.send(payload if isinstance(payload, bytes) else json.dumps(payload))
+            ws.send(json.dumps(payload))
         except ConnectionClosed:
             log.info("Gönderim sırasında bağlantı kapandı")
 
@@ -236,12 +309,10 @@ class HostSession:
         try:
             with self._link_factory() as ws:
                 self._ws = ws
-                self._send({"type": "register", "id": self.machine_id})
+                self._registered = False
+                self._send_plain({"type": "register", "id": self.machine_id})
                 for message in ws:
-                    if isinstance(message, str):
-                        self._handle(message)
-                    else:
-                        self._handle_binary(message)
+                    self._handle_message(message)
         except (OSError, InvalidURI, WebSocketException, TimeoutError) as exc:
             log.warning("Host bağlantı hatası (%s): %s", self.name, exc)
         finally:
@@ -250,27 +321,66 @@ class HostSession:
             if not self._stopped.is_set():
                 self.cb.on_registered("")
 
-    def _handle(self, raw: str) -> None:
+    def _handle_message(self, message: str | bytes) -> None:
+        """Tek bir gelen mesaj. Beklenmeyen bir hata yalnızca o anki oturumu kapatır; paylaşım (kayıt) sürer."""
+        try:
+            if isinstance(message, str):
+                self._handle_plain(message)
+            else:
+                self._handle_secure(message)
+        except Exception:
+            log.exception("Gelen mesaj işlenemedi; o anki oturum kapatılıyor, paylaşım sürüyor")
+            self._end_session(notify_relay=True)
+
+    def _handle_plain(self, raw: str) -> None:
+        """Şifresiz metin: aracı sunucu mesajları ve el sıkışma. Kanal kurulduktan sonra yalnız RELAY_CONTROL."""
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
+            data = None
+        kind = data.get("type") if isinstance(data, dict) else None
+        if self._channel is not None and kind not in RELAY_CONTROL:
+            self._security_failure(f"el sıkışmadan sonra şifresiz mesaj ({kind!r})")
             return
-        if not isinstance(data, dict):
+        if kind == "registered":
+            self._on_registered(data)
+        elif kind == "peer_left":
+            self._end_session(notify_relay=False)
+        elif kind == "peer_joined":
+            self._on_peer_joined()
+        elif kind == "auth":
+            self._on_auth(data)
+
+    def _handle_secure(self, frame: bytes) -> None:
+        channel = self._channel
+        if channel is None:
+            log.debug("Şifreli kanal kurulmadan ikili mesaj geldi (ör. yanlış şifreden sonra hello); yok sayıldı")
             return
+        try:
+            message = channel.open_message(frame)
+        except SecureChannelError as exc:
+            self._security_failure(str(exc))
+            return
+        if isinstance(message, bytes):
+            self._handle_binary(message)
+        else:
+            self._dispatch(message)
+
+    def _security_failure(self, reason: str) -> None:
+        log.warning("Güvenlik denetimi başarısız, oturum kapatılıyor: %s", reason)
+        self.cb.on_status("Güvenlik denetimi başarısız (doğrulanamayan mesaj): oturum kapatıldı.")
+        self._end_session(notify_relay=True)
+
+    def _dispatch(self, data: dict) -> None:
+        """Şifreli kanaldan gelen, doğrulanmış JSON mesajı."""
         kind = data.get("type")
         if kind == "clipboard" or kind in FILE_TYPES:
             extras = self._extras
             if extras is not None and self._state == self.STREAMING:  # yalnızca onaylı oturumda
                 extras.handle(data)
             return
-        if kind == "registered":
-            self.cb.on_registered(str(data.get("id", "")))
-        elif kind == "peer_joined":
-            self._on_peer_joined()
-        elif kind == "auth":
-            self._on_auth(data.get("mac"))
-        elif kind == "peer_left":
-            self._end_session(notify_relay=False)
+        if kind == "hello":
+            self._on_hello(data)
         elif kind == "ack":
             window, seq = self._window, data.get("seq")
             if window is not None and isinstance(seq, int):
@@ -282,62 +392,131 @@ class HostSession:
             self._on_input(data)
 
     # ---- kimlik doğrulama ve onay
-    def _on_peer_joined(self) -> None:
-        if not self._holding_busy and not self._busy.acquire(blocking=False):
-            self._send({"type": "error", "message": "Karşı taraf şu an meşgul."})
-            self._send({"type": "unpair"})
+    def _on_registered(self, data: dict) -> None:
+        """Aracı sunucunun kayıt cevabı: bağlantı başına bir kez ve hiçbir eş bağlı değilken.
+
+        Aracı sunucu eşin JSON mesajlarını olduğu gibi iletir; eşleşmiş biri sahte "registered" yollayıp
+        arayüzdeki ID'yi değiştiremesin.
+        """
+        if self._registered or self._state != self.IDLE:
+            log.warning("Beklenmeyen 'registered' mesajı yok sayıldı (eşten gelmiş olabilir)")
             return
-        self._holding_busy = True
+        self._registered = True
+        self.cb.on_registered(str(data.get("id", "")))
+
+    def _on_peer_joined(self) -> None:
+        if not self._acquire_busy():
+            self._send_plain({"type": "error", "message": "Karşı taraf şu an meşgul."})
+            self._send_plain({"type": "unpair"})
+            return
+        handshake = HostHandshake()
         with self._lock:
             self._state = self.CHALLENGED
-            self._nonce = new_nonce()
-            nonce = self._nonce
-        self.cb.on_status("Bağlantı isteği geldi, şifre kontrol ediliyor…")
-        self._send({"type": "challenge", "nonce": nonce})
-
-    def _on_auth(self, mac: object) -> None:
-        with self._lock:
-            if self._state != self.CHALLENGED:
-                return
-            ok = verify_mac(self.password, self._nonce, mac)
-            self._nonce = ""
-            self._state = self.AWAITING_CONSENT if ok else self.IDLE
-            if not ok:
-                self._failures += 1
-            too_many = self._failures >= MAX_AUTH_FAILURES
+            self._generation += 1  # her bağlantı isteği yeni nesil: eski zamanlayıcılar / onaylar geçersiz
             generation = self._generation
-        if not ok:
-            self._release_busy()
-            self._send({"type": "auth_failed", "message": "Şifre yanlış."})
-            self._send({"type": "unpair"})
-            self.cb.on_status("Yanlış şifreyle bağlanma denemesi reddedildi.")
-            if too_many:
-                self._failures = 0
-                self.regenerate_password()
-                self.cb.on_status("Çok fazla hatalı deneme: şifre yenilendi.")
+            self._handshake = handshake
+            self._drop_channel()
+        self.cb.on_status("Bağlantı isteği geldi, şifre kontrol ediliyor…")
+        self._send_plain(handshake.challenge())
+        self._timer(HANDSHAKE_TIMEOUT_S, self._on_handshake_timeout, generation)
+
+    def _reject(self, peer_message: str, status: str, generation: int, kind: str = "error") -> bool:
+        """El sıkışma başarısız: oturum açılmaz, karşıya şifresiz hata gider. Bu nesil el sıkışmada değilse False."""
+        with self._lock:
+            if generation != self._generation or self._state not in (self.CHALLENGED, self.AUTHENTICATED):
+                return False
+            self._state = self.IDLE
+            self._handshake = None
+            self._drop_channel()
+        self._release_busy()
+        self._send_plain({"type": kind, "message": peer_message})
+        self._send_plain({"type": "unpair"})
+        self.cb.on_status(status)
+        return True
+
+    def _on_handshake_timeout(self, generation: int) -> None:
+        if self._reject("Bağlantı isteği zaman aşımına uğradı.",
+                        "Bağlantı isteği zamanında tamamlanmadı; reddedildi.", generation):
+            log.warning("El sıkışma %s sn içinde tamamlanmadı; istek reddedildi", HANDSHAKE_TIMEOUT_S)
+
+    def _on_auth(self, data: dict) -> None:
+        with self._lock:
+            if self._state != self.CHALLENGED or self._handshake is None:
+                return
+            handshake, self._handshake = self._handshake, None
+            generation = self._generation
+        try:
+            channel = handshake.verify(self.password, data)
+        except ProtocolVersionError:
+            version = remote_version(data)
+            self._reject(peer_version_problem(version),
+                         "Bağlantı reddedildi: " + version_problem(version), generation)
             return
+        except HandshakeError as exc:
+            # Bozuk istek: şifre tahmini değildir, 5 hatalı deneme sayacına eklenmez (şifre yenilenmez)
+            log.warning("Geçersiz el sıkışma reddedildi: %s", exc)
+            self._reject("Geçersiz bağlantı isteği.", "Geçersiz bir bağlantı isteği reddedildi.", generation)
+            return
+        if channel is None:
+            self._on_wrong_password(generation)
+            return
+        with self._lock:
+            if self._state != self.CHALLENGED or generation != self._generation:
+                channel.close()
+                return
+            self._state = self.AUTHENTICATED
+            self._channel = channel
+        self.cb.on_status("Şifre doğru. Bağlanan bilgisayar tanıtılıyor…")
+
+    def _on_wrong_password(self, generation: int) -> None:
+        if not self._reject("Şifre yanlış.", "Yanlış şifreyle bağlanma denemesi reddedildi.", generation,
+                            kind="auth_failed"):
+            return
+        self._failures += 1
+        if self._failures >= MAX_AUTH_FAILURES:
+            self._failures = 0
+            self.regenerate_password()
+            self.cb.on_status("Çok fazla hatalı deneme: şifre yenilendi.")
+
+    def _on_hello(self, data: dict) -> None:
+        """Şifreli kanaldaki ilk mesaj: bağlanan bilgisayarın adı / ID'si. Ardından kullanıcıya sorulur."""
+        with self._lock:
+            if self._state != self.AUTHENTICATED:
+                return
+            self._state = self.AWAITING_CONSENT
+            generation = self._generation
+            self.peer_info = peer_identity(data)
+        if self.cb.on_peer is not None:
+            self.cb.on_peer(dict(self.peer_info))
         self.cb.on_status("Şifre doğru. Onayınız bekleniyor…")
         self.cb.ask_consent(lambda accepted: self._on_consent(accepted, generation))
+        self._timer(CONSENT_BACKSTOP_S, self._on_consent, False, generation, True)
 
-    def _on_consent(self, accepted: bool, generation: int) -> None:
+    def _on_consent(self, accepted: bool, generation: int, timed_out: bool = False) -> None:
         with self._lock:
             if self._state != self.AWAITING_CONSENT or generation != self._generation:
                 return
             self._state = self.STREAMING if accepted else self.IDLE
+            channel = self._channel
         if not accepted:
+            message = ("Karşı taraf zamanında cevap vermedi; bağlantı reddedildi." if timed_out
+                       else "Karşı taraf bağlantıyı reddetti.")
+            self._send({"type": "denied", "message": message}, channel)  # şifreli
+            with self._lock:
+                if generation == self._generation:
+                    self._drop_channel()
             self._release_busy()
-            self._send({"type": "denied", "message": "Karşı taraf bağlantıyı reddetti."})
-            self._send({"type": "unpair"})
-            self.cb.on_status("Bağlantı reddedildi.")
+            self._send_plain({"type": "unpair"})
+            self.cb.on_status("Onay süresi doldu: bağlantı reddedildi." if timed_out else "Bağlantı reddedildi.")
             return
         self._failures = 0
-        threading.Thread(target=self._stream, args=(generation,), name="host-stream", daemon=True).start()
+        threading.Thread(target=self._stream, args=(generation, channel), name="host-stream", daemon=True).start()
 
     def _is_live(self, generation: int) -> bool:
         return self._state == self.STREAMING and generation == self._generation and not self._stopped.is_set()
 
     # ---- görüntü akışı
-    def _stream(self, generation: int) -> None:
+    def _stream(self, generation: int, channel: SecureChannel | None) -> None:
         try:
             source = self._capture_factory()
         except Exception as exc:  # ekran / kodlayıcı açılamadı
@@ -351,12 +530,12 @@ class HostSession:
             self._injector = self._injector_factory(source.monitor)
             mon = source.monitor
             self._send({"type": "auth_ok", "width": mon.width, "height": mon.height,
-                        "encoder": source.label})
+                        "encoder": source.label}, channel)
             self.cb.on_session(True)
             self.cb.on_status("Bağlı: ekranınız karşı tarafça görüntüleniyor.")
-            self._extras = self._open_extras()
+            self._extras = self._open_extras(channel)
             self._force_key.set()
-            self._stream_loop(source, window, RateController(), generation, self._open_cursor(mon))
+            self._stream_loop(source, window, RateController(), generation, self._open_cursor(mon), channel)
         except Exception:
             log.exception("Görüntü akışı hatası")
             self._end_session(notify_relay=True)
@@ -367,11 +546,15 @@ class HostSession:
             source.close()
 
     # ---- pano + dosya aktarımı
-    def _open_extras(self) -> SessionExtras | None:
+    def _open_extras(self, channel: SecureChannel | None) -> SessionExtras | None:
         if self._extras_factory is None:
             return None
+
+        def send(payload):  # bu oturumun kanalına bağlı: oturum bitince aktarım thread'leri sessizce susar
+            self._send(payload, channel)
+
         try:
-            return self._extras_factory(self._send, self._send, self._extras_event)
+            return self._extras_factory(send, send, self._extras_event)
         except Exception:  # pano / aktarım açılamasa da ekran paylaşımı sürsün
             log.exception("Pano / dosya aktarımı başlatılamadı")
             return None
@@ -419,7 +602,7 @@ class HostSession:
             log.exception("İmleç izleyici açılamadı")
             return None
 
-    def _send_cursor(self, tracker):
+    def _send_cursor(self, tracker, channel: SecureChannel | None = None):
         """İmleç mesajlarını yollar. Hata olursa imleç kapanır (None döner), görüntü akışı sürer."""
         if tracker is None:
             return None
@@ -428,14 +611,14 @@ class HostSession:
                 self._cursor_reset.clear()
                 tracker.reset()
             for message in tracker.poll():
-                self._send(message)
+                self._send(message, channel)
             return tracker
         except Exception:
             log.exception("İmleç okunamadı; bu oturumda imleç gönderimi kapatıldı")
             return None
 
     def _stream_loop(self, source: VideoSource, window: SendWindow, rate: RateController,
-                     generation: int, cursor=None) -> None:
+                     generation: int, cursor=None, channel: SecureChannel | None = None) -> None:
         """Saniyede TARGET_FPS kez: imleci yolla; pencerede yer varsa yakala, kodla, gönder."""
         seq = 0
         next_at = time.monotonic()
@@ -444,7 +627,7 @@ class HostSession:
             if delay > 0:
                 time.sleep(delay)
             next_at = max(next_at + FRAME_INTERVAL_S, time.monotonic())
-            cursor = self._send_cursor(cursor)  # ekran değişmese de imleç hareketi gitsin
+            cursor = self._send_cursor(cursor, channel)  # ekran değişmese de imleç hareketi gitsin
             has_slot = window.wait_for_slot(SLOT_WAIT_S)
             new_bitrate = rate.update(window.blocked_s)
             if new_bitrate is not None:
@@ -460,7 +643,7 @@ class HostSession:
                 self._force_key.clear()
             seq += 1
             window.sent(seq)
-            self._send(pack_frame(seq, keyframe, payload))
+            self._send(pack_frame(seq, keyframe, payload), channel)
 
     # ---- girdi
     def _on_input(self, data: dict) -> None:
@@ -499,6 +682,9 @@ class HostSession:
             self._generation += 1
             injector, self._injector = self._injector, None
             extras, self._extras = self._extras, None
+            self._handshake = None
+            self._drop_channel()
+            self.peer_info = {}
         self._release_busy()
         if extras is not None:
             extras.close()
@@ -512,7 +698,7 @@ class HostSession:
                 log.exception("Basılı tuşlar bırakılamadı")
         if was_active:
             if notify_relay:
-                self._send({"type": "unpair"})
+                self._send_plain({"type": "unpair"})
             self.cb.on_session(False)
             if not self._stopped.is_set():
                 self.cb.on_status("Oturum sona erdi. Yeni bağlantı bekleniyor.")

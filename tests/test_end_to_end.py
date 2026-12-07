@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common import auth_mac, is_valid_token, key_token, verify_mac  # noqa: E402
+from common import is_valid_token, key_token  # noqa: E402
 from host import HostCallbacks, HostSession, Monitor  # noqa: E402
 from relay_server import run  # noqa: E402
 from video import unpack_frame  # noqa: E402
@@ -136,11 +136,15 @@ def make_viewer(url: str, partner: str, password: str, auto_ack: bool = True):
 
 
 def test_auth_helpers():
-    mac = auth_mac("abc123", "nonce")
-    assert verify_mac("abc123", "nonce", mac)
-    assert verify_mac("ABC123 ", "nonce", mac)  # büyük/küçük harf ve boşluk önemsiz
-    assert not verify_mac("yanlis", "nonce", mac)
-    assert not verify_mac("abc123", "nonce", None)
+    from secure import HostHandshake, viewer_respond
+
+    for typed in ("abc123", "ABC123 "):  # büyük/küçük harf ve boşluk önemsiz
+        handshake = HostHandshake()
+        auth, _channel = viewer_respond(typed, handshake.challenge())
+        assert handshake.verify("abc123", auth) is not None
+    handshake = HostHandshake()
+    auth, _channel = viewer_respond("yanlis", handshake.challenge())
+    assert handshake.verify("abc123", auth) is None
 
 
 def test_key_tokens():

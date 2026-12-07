@@ -1,5 +1,14 @@
 """İnternet üzerinden doğrudan (P2P) bağlantı: WebRTC + ntfy.sh ile tanışma.
 
+!!! UYARI — İNTERNET MODU KAPALI KALMALI (common.INTERNET_ENABLED = False) !!!
+Bu tanışma şifrelemesi güçlü DEĞİLDİR ve internet modu, tanışma bir PAKE (CPace / SPAKE2) ya da
+kimliği doğrulanmış geçici anahtar değişimiyle yeniden yazılana kadar açılmamalıdır:
+  * Anahtar durağandır: scrypt(şifre, ID). ntfy konusunu okuyan HERKES (ntfy herkese açıktır)
+    ele geçirdiği tek bir teklifle şifreyi çevrimdışı deneyebilir; 8 karakterlik şifre (~40 bit) ve
+    scrypt bunu yalnızca yavaşlatır.
+  * Konu adı ID'nin özetidir: 9 haneli ID kaba kuvvetle bulunabilir, yani konu ID'yi gizlemez.
+Oturumun kendisi (secure.py) bundan etkilenmez, ama tanışmada IP adresleri ve SDP açığa çıkabilir.
+
 Akış:
   1. Her iki taraf Google STUN ile dış adresini öğrenir (aiortc bunu kendisi yapar).
   2. Bağlanan taraf "teklif"ini (SDP) şifreleyip ntfy.sh'ta paylaşanın konusuna yazar.
@@ -7,7 +16,12 @@ Akış:
   4. Modemlerde delik açılır, veri kanalı doğrudan iki bilgisayar arasında kurulur.
 
 ntfy.sh yalnızca birkaç saniyelik, şifreli tanışma mesajlarını görür; görüntü,
-fare/klavye ve şifre oradan geçmez (veri kanalı ayrıca DTLS ile şifrelidir).
+fare/klavye ve şifre oradan geçmez (veri kanalı ayrıca DTLS ile, oturum da secure.py ile
+uçtan uca şifrelidir).
+
+Tanışma şifrelemesi (sinyal v2): anahtar = scrypt(oturum şifresi, tuz = makine ID'si),
+AES-256-GCM. Yalnız ID'yi bilen biri artık anahtarı hesaplayamaz (v1'de anahtar ID'nin
+SHA-256'sıydı), ama yukarıdaki uyarıdaki çevrimdışı şifre denemesi mümkündür.
 
 Bu modüldeki Link sınıfları websockets'in senkron bağlantısıyla aynı arayüzü
 sunar (send, iterasyon, close, with) ve aracı sunucunun mesajlarını taklit eder;
@@ -17,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -35,7 +50,10 @@ log = logging.getLogger("p2p")
 
 NTFY_BASE = os.environ.get("UZAKBAGLAN_NTFY", "https://ntfy.sh")
 STUN_SERVERS = ("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302")
-TOPIC_PREFIX = "uzakbaglan-v1-"
+TOPIC_PREFIX = "uzakbaglan-v2-"
+SIGNAL_AAD = b"uzakbaglan-sinyal-v2"
+SIGNAL_SCRYPT_N = 2**16  # ~0,2 s / 64 MB, şifre başına bir kez (önbellekte)
+SIGNAL_SCRYPT_MAXMEM = 128 * 1024 * 1024
 CHUNK_BYTES = 60_000
 OFFER_MAX_AGE_S = 60
 ANSWER_TIMEOUT_S = 30
@@ -48,6 +66,7 @@ USER_AGENT = "uzakbaglan/1.0"
 
 
 from common import LinkError  # noqa: E402
+from secure import normalize_password  # noqa: E402
 
 
 # ---------------------------------------------------------------- adres ayıklama
@@ -110,6 +129,8 @@ class _Runtime:
     _lock = threading.Lock()
 
     def __init__(self) -> None:
+        log.warning("İnternet modu deneysel: tanışma şifrelemesi PAKE kullanmıyor, açılmamalı "
+                    "(p2p.py başındaki uyarıya bakın)")
         _install_address_filter()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="p2p-loop", daemon=True).start()
@@ -130,30 +151,34 @@ class _Runtime:
 
 # ---------------------------------------------------------------- şifreleme
 def topic_for(machine_id: str) -> str:
-    digest = hashlib.sha256(f"uzakbaglan-konu:{machine_id}".encode()).hexdigest()
+    """ntfy konusu: ID'nin özeti (bağlanan taraf bulabilsin diye). Anahtarı vermez: anahtar şifreye bağlı."""
+    digest = hashlib.sha256(f"uzakbaglan-konu-v2:{machine_id}".encode()).hexdigest()
     return TOPIC_PREFIX + digest[:32]
 
 
-def _key_for(machine_id: str) -> bytes:
-    return hashlib.sha256(f"uzakbaglan-sinyal:{machine_id}".encode()).digest()
+@functools.lru_cache(maxsize=8)
+def signal_key(password: str, machine_id: str) -> bytes:
+    """Tanışma anahtarı: scrypt(şifre, tuz = ID). Yalnız ID'den türetilemez; tahmin başına pahalı."""
+    return hashlib.scrypt(normalize_password(password), salt=SIGNAL_AAD + b":" + machine_id.encode("ascii"),
+                          n=SIGNAL_SCRYPT_N, r=8, p=1, maxmem=SIGNAL_SCRYPT_MAXMEM, dklen=32)
 
 
-def seal(machine_id: str, payload: dict) -> str:
+def seal(key: bytes, payload: dict) -> str:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     nonce = secrets.token_bytes(12)
     plain = zlib.compress(json.dumps(payload).encode("utf-8"), 9)
-    cipher = AESGCM(_key_for(machine_id)).encrypt(nonce, plain, b"uzakbaglan")
+    cipher = AESGCM(key).encrypt(nonce, plain, SIGNAL_AAD)
     return base64.b64encode(nonce + cipher).decode("ascii")
 
 
-def unseal(machine_id: str, text: str) -> dict | None:
+def unseal(key: bytes, text: str) -> dict | None:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     try:
         raw = base64.b64decode(text, validate=True)
-        plain = AESGCM(_key_for(machine_id)).decrypt(raw[:12], raw[12:], b"uzakbaglan")
+        plain = AESGCM(key).decrypt(raw[:12], raw[12:], SIGNAL_AAD)
         data = json.loads(zlib.decompress(plain))
     except (ValueError, InvalidTag, zlib.error, json.JSONDecodeError):
         return None
@@ -317,11 +342,12 @@ class _ChannelLink:
 
 # ---------------------------------------------------------------- paylaşan taraf
 class HostP2PLink(_ChannelLink):
-    """Paylaşan taraf: kendi konusunu dinler, gelen teklifleri cevaplar."""
+    """Paylaşan taraf: kendi konusunu dinler, gelen teklifleri (geçerli şifrenin anahtarıyla) cevaplar."""
 
-    def __init__(self, machine_id: str) -> None:
+    def __init__(self, machine_id: str, password: Callable[[], str]) -> None:
         super().__init__()
         self.machine_id = machine_id
+        self._password = password  # şifre yenilenebilir: her teklifte güncel şifre kullanılır
         self._seen: set[str] = set()
         self._stream = NtfyStream(topic_for(machine_id), self._on_signal).start()
 
@@ -350,7 +376,8 @@ class HostP2PLink(_ChannelLink):
         super().close()
 
     def _on_signal(self, text: str) -> None:
-        offer = unseal(self.machine_id, text)
+        key = signal_key(self._password(), self.machine_id)
+        offer = unseal(key, text)
         if offer is None or offer.get("kind") != "offer":
             return
         nonce, reply = str(offer.get("nonce", "")), str(offer.get("reply", ""))
@@ -361,17 +388,17 @@ class HostP2PLink(_ChannelLink):
         self._seen.add(nonce)
         log.info("Teklif alındı")
         if self._pc is not None:
-            self._publish_reply(reply, {"kind": "busy"})
+            self._publish_reply(reply, {"kind": "busy"}, key)
             return
-        self.rt.submit(self._answer(offer, reply))
+        self.rt.submit(self._answer(offer, reply, key))
 
-    def _publish_reply(self, reply_topic: str, payload: dict) -> None:
+    def _publish_reply(self, reply_topic: str, payload: dict, key: bytes) -> None:
         try:
-            ntfy_publish(reply_topic, seal(self.machine_id, payload))
+            ntfy_publish(reply_topic, seal(key, payload))
         except OSError as exc:
             log.warning("Cevap gönderilemedi: %s", exc)
 
-    async def _answer(self, offer: dict, reply_topic: str) -> None:
+    async def _answer(self, offer: dict, reply_topic: str, key: bytes) -> None:
         from aiortc import RTCPeerConnection, RTCSessionDescription
 
         pc = RTCPeerConnection(_rtc_config())
@@ -398,7 +425,7 @@ class HostP2PLink(_ChannelLink):
             return
         answer = {"kind": "answer", "sdp": pc.localDescription.sdp}
         log.info("Cevap hazır, gönderiliyor")
-        await asyncio.get_running_loop().run_in_executor(None, self._publish_reply, reply_topic, answer)
+        await asyncio.get_running_loop().run_in_executor(None, self._publish_reply, reply_topic, answer, key)
 
     def _peer_gone(self, pc) -> None:
         if self._pc is not pc:
@@ -411,10 +438,11 @@ class HostP2PLink(_ChannelLink):
 
 # ---------------------------------------------------------------- bağlanan taraf
 class ViewerP2PLink(_ChannelLink):
-    """Bağlanan taraf: teklif gönderir, cevabı bekler, veri kanalını açar."""
+    """Bağlanan taraf: teklif gönderir (şifre + ID'den türeyen anahtarla), cevabı bekler, veri kanalını açar."""
 
-    def __init__(self) -> None:
+    def __init__(self, password: str) -> None:
         super().__init__()
+        self._password = password
         self._reply_stream: NtfyStream | None = None
 
     def send(self, message: str | bytes) -> None:
@@ -454,9 +482,10 @@ class ViewerP2PLink(_ChannelLink):
         loop = asyncio.get_running_loop()
         answers: asyncio.Queue = asyncio.Queue()
         reply_topic = TOPIC_PREFIX + "r-" + secrets.token_hex(16)
+        key = await loop.run_in_executor(None, signal_key, self._password, partner_id)
 
         def on_reply(text: str) -> None:
-            data = unseal(partner_id, text)
+            data = unseal(key, text)
             if data is not None:
                 loop.call_soon_threadsafe(answers.put_nowait, data)
 
@@ -475,7 +504,7 @@ class ViewerP2PLink(_ChannelLink):
         offer = {"kind": "offer", "sdp": pc.localDescription.sdp, "reply": reply_topic,
                  "nonce": secrets.token_hex(8), "ts": time.time()}
         try:
-            await loop.run_in_executor(None, ntfy_publish, topic_for(partner_id), seal(partner_id, offer))
+            await loop.run_in_executor(None, ntfy_publish, topic_for(partner_id), seal(key, offer))
         except OSError as exc:
             raise LinkError(f"Tanışma servisine ulaşılamadı: {exc}") from exc
 

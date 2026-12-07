@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import sys
 
 # Pencereli (--noconsole) exe'de stdout/stderr yoktur (None); yazmaya çalışan
@@ -19,6 +20,7 @@ if sys.stderr is None:
 import tkinter as tk  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
+from banner import ConsentDialog, SessionBanner, bring_to_front, peer_label  # noqa: E402
 from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E402
 from common import (  # noqa: E402
     APP_NAME,
@@ -26,6 +28,7 @@ from common import (  # noqa: E402
     UiDispatcher,
     enable_dpi_awareness,
     format_id,
+    format_password,
     load_config,
     machine_id,
     save_config,
@@ -56,6 +59,9 @@ class App:
         self.config = load_config()
         self.host: HostChannels | None = None
         self.viewer_window: ViewerWindow | None = None
+        self._peer: dict = {}  # bağlanmak isteyen bilgisayarın beyanı (ad / ID)
+        # pencere küçültülse de görünen, her zaman üstteki uyarı şeridi (oturum boyunca)
+        self.session_banner = SessionBanner(self.root, on_end=self._end_host_session)
         self._build()
         self._start_host()
         # oturum sırasında ana pencereye bırakılan dosyalar izleyiciye gider
@@ -95,7 +101,7 @@ class App:
         row.pack(anchor="w", fill="x")
         self.pw_var = tk.StringVar()
         tk.Entry(row, textvariable=self.pw_var, font=("Consolas", 18), relief="flat",
-                 state="readonly", readonlybackground=PANEL, width=9).pack(side="left")
+                 state="readonly", readonlybackground=PANEL, width=10).pack(side="left")
         tk.Button(row, text="↻ Yenile", command=self._regen_password).pack(side="left", padx=6)
         tk.Label(left, text="Bu bilgileri yalnızca güvendiğiniz kişiye verin.\nHer bağlantıda onayınız istenir.",
                  bg=PANEL, fg=MUTED, justify="left", font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
@@ -137,9 +143,10 @@ class App:
         callbacks = HostCallbacks(
             on_status=self._set_status,
             on_registered=lambda _i: None,
-            on_password=lambda p: self.ui.call(lambda: self.pw_var.set(p)),
+            on_password=lambda p: self.ui.call(lambda: self.pw_var.set(format_password(p))),
             on_session=lambda active: self.ui.call(lambda: self._show_banner(active)),
-            ask_consent=lambda reply: self.ui.call(lambda: reply(self._ask_consent())),
+            ask_consent=lambda reply: self.ui.call(lambda: self._ask_consent(reply)),
+            on_peer=lambda info: self.ui.call(lambda: setattr(self, "_peer", info)),
         )
         self.host = HostChannels(self.machine_id, callbacks,
                                  on_channels=lambda ready: self.ui.call(lambda: self._show_channels(ready)),
@@ -157,20 +164,26 @@ class App:
         if any(ready.values()):
             self.status_var.set("Hazır. ID ve şifreyi bağlanacak kişiye verin.")
 
-    def _ask_consent(self) -> bool:
+    def _ask_consent(self, reply) -> None:
+        """Onay sorusu; CONSENT_TIMEOUT_S içinde cevap yoksa kendiliğinden reddeder (ana thread'i bekletmez)."""
         self.root.deiconify()
         self.root.lift()
-        return messagebox.askyesno(
-            "Bağlantı isteği",
-            "Biri doğru şifreyle bu bilgisayara bağlanmak istiyor.\n\n"
+        ConsentDialog(
+            self.root,
+            "Biri doğru şifreyle bu bilgisayara bağlanmak istiyor.\n"
+            f"Bağlanan bilgisayar (kendi bildirdiği): {peer_label(self._peer)}\n\n"
             "İzin verirseniz ekranınızı görebilir, fare ve klavyenizi kullanabilir.\n\nİzin veriyor musunuz?",
-            icon="warning", default="no", parent=self.root)
+            reply)
 
     def _show_banner(self, active: bool) -> None:
         if active:
             self.banner.pack(fill="x", side="top", before=self.root.winfo_children()[1])
+            self.session_banner.show("⚠ Ekranınız uzaktan görüntüleniyor ve kontrol ediliyor — "
+                                     f"{peer_label(self._peer)}")
+            bring_to_front(self.root)
         else:
             self.banner.pack_forget()
+            self.session_banner.hide()
 
     def _end_host_session(self) -> None:
         if self.host:
@@ -268,11 +281,12 @@ class App:
                 self.connect_btn.configure(state="normal")
             self.ui.call(finish)
 
-        link = viewer_link_factory(partner, self.office_only_var.get(), self._set_status)
+        link = viewer_link_factory(partner, self.office_only_var.get(), self._set_status, password)
         client = ViewerClient(link, format_id(partner), password,
                               ViewerCallbacks(self._set_status, on_ready, on_frame, on_error, on_closed,
                                               on_cursor=on_cursor, on_transfer=on_transfer),
-                              extras_factory=default_extras)
+                              extras_factory=default_extras,
+                              identity={"name": socket.gethostname(), "id": self.machine_id})
         client.start()
 
     def _viewer_closed(self) -> None:
@@ -282,6 +296,7 @@ class App:
     # ---------------------------------------------------------------- çıkış
     def _quit(self) -> None:
         self._drop.detach()
+        self.session_banner.destroy()
         if self.host:
             self.host.stop()
         if self.viewer_window:

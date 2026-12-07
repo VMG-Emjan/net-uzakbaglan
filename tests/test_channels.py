@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E402
 from host import HostCallbacks  # noqa: E402
-from p2p import NTFY_BASE, filter_host_addresses, seal, unseal  # noqa: E402
+from p2p import NTFY_BASE, filter_host_addresses, seal, signal_key, unseal  # noqa: E402
 from test_end_to_end import FakeCapture, FakeInjector, make_viewer, wait_for  # noqa: E402
 
 P2P_TIMEOUT = 60.0
@@ -54,7 +54,7 @@ def start_channels(office_only: bool, consent: bool = True):
 
 def run_viewer(machine_id: str, password: str, office_only: bool):
     statuses: list[str] = []
-    factory = viewer_link_factory(machine_id, office_only, statuses.append)
+    factory = viewer_link_factory(machine_id, office_only, statuses.append, password)
     client, vstate = make_viewer(factory, machine_id, password)
     return client, vstate, statuses
 
@@ -94,10 +94,12 @@ def test_address_filter_falls_back_to_all_when_nothing_left():
 
 
 def test_signal_encryption_roundtrip():
-    sealed = seal("123456789", {"kind": "offer", "sdp": "x" * 500})
-    assert unseal("123456789", sealed) == {"kind": "offer", "sdp": "x" * 500}
-    assert unseal("987654321", sealed) is None  # başka ID'nin anahtarıyla açılmaz
-    assert unseal("123456789", "bozuk-veri") is None
+    key = signal_key("abc123", "123456789")
+    sealed = seal(key, {"kind": "offer", "sdp": "x" * 500})
+    assert unseal(signal_key("ABC123 ", "123456789"), sealed) == {"kind": "offer", "sdp": "x" * 500}
+    assert unseal(signal_key("abc123", "987654321"), sealed) is None  # başka ID'nin anahtarıyla açılmaz
+    assert unseal(signal_key("baska1", "123456789"), sealed) is None  # başka şifrenin anahtarıyla açılmaz
+    assert unseal(key, "bozuk-veri") is None
 
 
 def test_office_lan_discovery_and_session():

@@ -120,7 +120,7 @@ class Relay:
 
 async def run(host: str, port: int) -> None:
     relay = Relay()
-    async with serve(relay.handler, host, port, max_size=MAX_MESSAGE_BYTES) as server:
+    async with serve(relay.handler, host, port, max_size=MAX_MESSAGE_BYTES, compression=None) as server:
         log.info("Aracı sunucu dinliyor: ws://%s:%d", host, port)
         await server.serve_forever()
 

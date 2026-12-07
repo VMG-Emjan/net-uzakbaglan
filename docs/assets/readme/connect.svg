@@ -10,12 +10,12 @@
 <text x="50" y="209" fill="#cfe1f5" font-size="14" font-family="Consolas,monospace">  ID + password → Bağlan</text>
 <text x="50" y="235" fill="#cfe1f5" font-size="14" font-family="Consolas,monospace"></text>
 <text x="50" y="261" fill="#cfe1f5" font-size="14" font-family="Consolas,monospace">host: approval? → Evet</text>
-<text x="50" y="287" fill="#cfe1f5" font-size="14" font-family="Consolas,monospace">red banner for the whole session</text>
+<text x="50" y="287" fill="#cfe1f5" font-size="14" font-family="Consolas,monospace">always-on-top banner all session</text>
 <text x="430" y="105" fill="#f4c430" font-size="14">What happens</text>
 <text x="430" y="131" fill="#cfe1f5" font-size="14">ID found by UDP broadcast (~1 s)</text>
-<text x="430" y="157" fill="#cfe1f5" font-size="14">Password proven with HMAC</text>
+<text x="430" y="157" fill="#cfe1f5" font-size="14">Password proven (X25519 + scrypt)</text>
 <text x="430" y="183" fill="#cfe1f5" font-size="14">No image, mouse or keys until</text>
 <text x="430" y="209" fill="#cfe1f5" font-size="14">the sharing side approves</text>
-<text x="430" y="235" fill="#cfe1f5" font-size="14"></text>
-<text x="430" y="261" fill="#cfe1f5" font-size="14">Tested: tests/test_end_to_end.py</text>
+<text x="430" y="235" fill="#cfe1f5" font-size="14">Session encrypted (AES-256-GCM)</text>
+<text x="430" y="261" fill="#cfe1f5" font-size="14">Tested: tests/test_security.py</text>
 </svg>
