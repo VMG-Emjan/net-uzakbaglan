@@ -96,7 +96,7 @@ def enable_dpi_awareness() -> None:
 class UiDispatcher:
     """Arka plan thread'lerinden Tk ana thread'ine güvenli çağrı."""
 
-    POLL_MS = 40
+    POLL_MS = 8  # 30-60 fps çizim için: 40 ms çizimi ~20 fps ile sınırlıyordu
 
     def __init__(self, root) -> None:  # root: tkinter.Tk
         self._root = root

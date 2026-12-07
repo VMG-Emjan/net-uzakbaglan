@@ -2,7 +2,7 @@
 
 ## Usage
 
-1. Open `UzakBaglan.exe` on both computers (startup takes ~8 s because the 62 MB package is unpacked; on first run an antivirus scan can make it longer).
+1. Open `UzakBaglan.exe` on both computers (startup takes ~8 s because the 66 MB package is unpacked; on first run an antivirus scan can make it longer).
 2. On the left, **Bu bilgisayar** (This computer): ID and password. Give these only to someone you trust. **↻ Yenile** (Refresh) changes the password.
 3. On the right, **Uzak bilgisayara bağlan** (Connect to remote computer): the other side's ID and password → **Bağlan** (Connect).
 4. A confirmation window appears on the sharing side. If **Evet** (Yes) is chosen, the session starts; it can be ended at any moment from the red banner at the top of the window.
@@ -27,14 +27,32 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 |---|---|
 | `app.py` | Tkinter main window, confirmation window, warning banner |
 | `channels.py` | On the sharing side, opens both channels at once; on the connecting side, "office first, then internet" |
-| `host.py` | Sharing session: HMAC verification, approval, screen streaming (mss + JPEG), applying input (pynput) |
+| `host.py` | Sharing session: HMAC verification, approval, 30 fps streaming loop, applying input (pynput) |
+| `video.py` | Video pipeline: DXGI capture, H.264 encoder selection, frame header, send window, bitrate control, decoder |
+| `diagnose.py` | `--tani` mode: measures capture + encode capacity and writes it to `tani.txt` |
 | `viewer.py` | Connecting session and the remote screen window |
 | `lan.py` | Embedded relay server + UDP discovery |
 | `p2p.py` | WebRTC (aiortc) + ntfy.sh introduction; exposes the same interface as websockets |
 | `relay_server.py` | Relay that matches IDs (runs embedded in the office; can also run as a separate server if desired) |
 | `common.py` | Password/HMAC, persistent ID, settings, key mapping, thread → UI bridge |
 
-All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, JPEG frames), so the session logic is independent of the channel.
+All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, `keyframe`, H.264 frames), so the session logic is independent of the channel.
+
+## Video pipeline (30 fps)
+
+```
+Host:    DXGI capture (~8 ms) → scaling + colour conversion (~2 ms) → H.264 encode (NVIDIA ~7 ms)
+         → [b"V" | flags | sequence no | H.264]  ── at most 4 frames in flight ──►
+Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (sequence no)
+```
+
+- **Only what changed is sent:** H.264 sends a full frame only at session start, when the bitrate changes, and when the viewer asks for one. A static screen sends no frames at all.
+- **Encoder selection:** NVIDIA (`h264_nvenc`) → Intel (`h264_qsv`) → AMD (`h264_amf`) → software (`libx264`); the first one that produces a keyframe immediately on its first frame is chosen. Windows' own `h264_mf` encoder is left out because it delays output by 12 frames.
+- **Flow control:** the host keeps at most 4 unacknowledged frames (keeps 30 fps up to ~130 ms round trip). If the window fills up often, the bitrate steps down through 8 → 4 → 2 → 1 Mbit/s and climbs back when the network calms down.
+- **Measured (1080p, continuous scrolling, all on one computer):** office channel NVIDIA 30.3 fps / 4.0 Mbit/s, software 30.0 fps / 2.1 Mbit/s; internet (WebRTC) channel 30.0 fps / 4.0 Mbit/s; real Tk window at full screen 30–31 fps.
+- The top bar of the viewer window shows the live frame rate, bandwidth and encoder.
+
+**Diagnostics:** `UzakBaglan.exe --tani` measures how many fps capture + encoding can reach on this computer and writes the result to `tani.txt` next to the exe (it does not connect to the network).
 
 ## Security
 
@@ -49,6 +67,6 @@ All channels carry the same message protocol (`register`, `peer_joined`, `challe
 
 - A direct connection does not work on every network (roughly 1–2 in 10 attempts fail; symmetric NAT, CGNAT, some corporate firewalls). There is no relay (TURN) server.
 - Office discovery only works within the same subnet (broadcasts do not cross VLANs).
-- Primary screen only; the image is sent as JPEG frames (~5–15 FPS).
+- Primary screen only. The remote mouse pointer is not drawn in the image (DXGI provides the pointer separately); your own pointer is visible in the window.
 - No file transfer, clipboard sharing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
 - The exe is unsigned: SmartScreen may show an "Unknown publisher" warning.

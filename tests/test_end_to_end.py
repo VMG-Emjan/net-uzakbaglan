@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import auth_mac, is_valid_token, key_token, verify_mac  # noqa: E402
 from host import HostCallbacks, HostSession, Monitor  # noqa: E402
 from relay_server import run  # noqa: E402
+from video import unpack_frame  # noqa: E402
 from viewer import ViewerCallbacks, ViewerClient  # noqa: E402
 
 TIMEOUT = 5.0
@@ -41,13 +42,23 @@ def server_url() -> str:
 
 
 class FakeCapture:
+    """Sahte görüntü kaynağı: her çağrıda yeni bir "kare" üretir."""
+
     def __init__(self) -> None:
         self.monitor = Monitor(0, 0, 800, 600)
+        self.label = "Sahte"
         self.n = 0
+        self.keyframes: list[int] = []
+        self.bitrates: list[int] = []
 
-    def grab_jpeg(self) -> bytes:
+    def next_packet(self, force_keyframe: bool):
         self.n += 1
-        return b"FRAME-%d" % self.n
+        if force_keyframe:
+            self.keyframes.append(self.n)
+        return b"FRAME-%d" % self.n, force_keyframe
+
+    def set_bitrate(self, bitrate: int) -> None:
+        self.bitrates.append(bitrate)
 
     def close(self) -> None:
         pass
@@ -103,12 +114,19 @@ def make_host(url: str, consent: bool, injectors: list):
     return host, state
 
 
-def make_viewer(url: str, partner: str, password: str):
+def make_viewer(url: str, partner: str, password: str, auto_ack: bool = True):
     st: dict = {"ready": False, "frames": [], "errors": [], "closed": False}
+
+    def on_frame(data: bytes) -> None:
+        seq, key, payload = unpack_frame(data)
+        st["frames"].append((seq, key, payload))
+        if auto_ack:
+            client.ack(seq)
+
     cbs = ViewerCallbacks(
         on_status=lambda _s: None,
         on_ready=lambda w, h: st.__setitem__("ready", (w, h)),
-        on_frame=lambda f: (st["frames"].append(f), client.ack()),
+        on_frame=on_frame,
         on_error=st["errors"].append,
         on_closed=lambda: st.__setitem__("closed", True),
     )
@@ -143,6 +161,8 @@ def test_correct_password_streams_and_controls(server_url):
         assert wait_for(lambda: vstate["ready"] == (800, 600))
         assert wait_for(lambda: len(vstate["frames"]) >= 3), "kare akışı yok"
         assert hstate["session"] is True
+        assert vstate["frames"][0][1] is True, "ilk kare tam kare olmalı"
+        assert client.remote_info.get("encoder") == "Sahte"
         client.send_input({"kind": "move", "x": 0.5, "y": 2.0})  # 2.0 -> 1.0'a kırpılmalı
         client.send_input({"kind": "button", "button": "left", "down": True})
         client.send_input({"kind": "button", "button": "evil", "down": True})  # reddedilmeli
@@ -190,3 +210,48 @@ def test_password_rotates_after_repeated_failures(server_url):
         assert wait_for(lambda: vstate["closed"])
     assert wait_for(lambda: host.password != original)
     host.stop()
+
+
+def test_send_window_limits_frames_in_flight(server_url):
+    """İzleyici onaylamazsa gönderen en fazla MAX_IN_FLIGHT kare yollar, onay gelince devam eder."""
+    from host import MAX_IN_FLIGHT
+
+    host, hstate = make_host(server_url, consent=True, injectors=[])
+    client, vstate = make_viewer(server_url, hstate["id"], host.password, auto_ack=False)
+    try:
+        assert wait_for(lambda: len(vstate["frames"]) >= MAX_IN_FLIGHT)
+        time.sleep(0.5)  # onay yokken yeni kare gelmemeli
+        assert len(vstate["frames"]) == MAX_IN_FLIGHT
+        client.ack(vstate["frames"][-1][0])
+        assert wait_for(lambda: len(vstate["frames"]) >= 2 * MAX_IN_FLIGHT)
+    finally:
+        client.close()
+        host.stop()
+
+
+def test_keyframe_request_is_honoured(server_url):
+    host, hstate = make_host(server_url, consent=True, injectors=[])
+    client, vstate = make_viewer(server_url, hstate["id"], host.password)
+    try:
+        assert wait_for(lambda: len(vstate["frames"]) >= 5)
+        assert [f[1] for f in vstate["frames"][1:5]] == [False] * 4  # yalnızca ilk kare tam
+        before = len(vstate["frames"])
+        client.request_keyframe()
+        assert wait_for(lambda: any(f[1] for f in vstate["frames"][before:]))
+    finally:
+        client.close()
+        host.stop()
+
+
+def test_ack_with_bad_seq_is_ignored(server_url):
+    host, hstate = make_host(server_url, consent=True, injectors=[])
+    client, vstate = make_viewer(server_url, hstate["id"], host.password, auto_ack=False)
+    try:
+        assert wait_for(lambda: len(vstate["frames"]) >= 4)
+        client.send({"type": "ack", "seq": "999"})   # tür yanlış
+        client.send({"type": "ack", "seq": 10_000})  # gönderilmemiş kare
+        time.sleep(0.4)
+        assert len(vstate["frames"]) == 4
+    finally:
+        client.close()
+        host.stop()

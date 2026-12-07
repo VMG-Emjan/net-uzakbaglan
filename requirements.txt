@@ -4,5 +4,7 @@ pillow>=10
 pynput>=1.7
 aiortc>=1.9
 cryptography>=42
+numpy>=1.26
+dxcam>=0.3
 pytest>=8
 pyinstaller>=6

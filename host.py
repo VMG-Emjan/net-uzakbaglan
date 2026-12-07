@@ -6,7 +6,6 @@ hiçbir görüntü gönderilmez, hiçbir girdi uygulanmaz.
 """
 from __future__ import annotations
 
-import io
 import json
 import logging
 import threading
@@ -18,30 +17,26 @@ from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketExcepti
 from websockets.sync.client import connect
 
 from common import is_valid_token, new_nonce, new_password, verify_mac
+from video import TARGET_FPS, Monitor, RateController, ScreenVideoSource, SendWindow, pack_frame
 
 log = logging.getLogger("host")
 
-MAX_FRAME_WIDTH = 1600
-JPEG_QUALITY = 60
-ACK_TIMEOUT_S = 2.0
-IDLE_SLEEP_S = 0.08
+FRAME_INTERVAL_S = 1.0 / TARGET_FPS
+MAX_IN_FLIGHT = 4      # aynı anda yolda olabilecek kare; ~130 ms gidiş-dönüşe kadar 30 fps'i korur
+SLOT_WAIT_S = 0.25     # pencere doluyken oturumun hâlâ sürdüğünü bu aralıkla denetle
 MAX_AUTH_FAILURES = 5
 MAX_SCROLL = 10
 MOUSE_BUTTONS = ("left", "right", "middle")
 
 
-@dataclass(frozen=True)
-class Monitor:
-    left: int
-    top: int
-    width: int
-    height: int
+class VideoSource(Protocol):
+    """Ekranı yakalayıp kodlayan kaynak (gerçeği: video.ScreenVideoSource)."""
 
-
-class Capture(Protocol):
     monitor: Monitor
+    label: str
 
-    def grab_jpeg(self) -> bytes: ...
+    def next_packet(self, force_keyframe: bool) -> tuple[bytes, bool] | None: ...
+    def set_bitrate(self, bitrate: int) -> None: ...
     def close(self) -> None: ...
 
 
@@ -54,30 +49,8 @@ class Injector(Protocol):
 
 
 # ---------------------------------------------------------------- gerçek uygulamalar
-class ScreenCapture:
-    """Birincil ekranı JPEG olarak yakalar. Yakalayan thread'de oluşturulmalı."""
-
-    def __init__(self) -> None:
-        import mss
-
-        self._sct = mss.mss()
-        raw = self._sct.monitors[1]
-        self.monitor = Monitor(raw["left"], raw["top"], raw["width"], raw["height"])
-
-    def grab_jpeg(self) -> bytes:
-        from PIL import Image
-
-        shot = self._sct.grab(self._sct.monitors[1])
-        image = Image.frombytes("RGB", shot.size, shot.rgb)
-        if image.width > MAX_FRAME_WIDTH:
-            ratio = MAX_FRAME_WIDTH / image.width
-            image = image.resize((MAX_FRAME_WIDTH, int(image.height * ratio)), Image.BILINEAR)
-        buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=JPEG_QUALITY)
-        return buffer.getvalue()
-
-    def close(self) -> None:
-        self._sct.close()
+def default_video_source() -> VideoSource:
+    return ScreenVideoSource(RateController().bitrate)
 
 
 class InputInjector:
@@ -182,7 +155,7 @@ class HostSession:
         self,
         link: str | LinkFactory,
         callbacks: HostCallbacks,
-        capture_factory: Callable[[], Capture] = ScreenCapture,
+        capture_factory: Callable[[], VideoSource] = default_video_source,
         injector_factory: Callable[[Monitor], Injector] = InputInjector,
         password_box: PasswordBox | None = None,
         busy_lock: threading.Lock | None = None,
@@ -205,7 +178,8 @@ class HostSession:
         self._nonce = ""
         self._failures = 0
         self._generation = 0
-        self._ack = threading.Event()
+        self._window: SendWindow | None = None
+        self._force_key = threading.Event()
         self._ws = None
         self._injector: Injector | None = None
         self._stopped = threading.Event()
@@ -279,7 +253,11 @@ class HostSession:
         elif kind == "peer_left":
             self._end_session(notify_relay=False)
         elif kind == "ack":
-            self._ack.set()
+            window, seq = self._window, data.get("seq")
+            if window is not None and isinstance(seq, int):
+                window.acked(seq)
+        elif kind == "keyframe":
+            self._force_key.set()
         elif kind == "input":
             self._on_input(data)
 
@@ -341,33 +319,58 @@ class HostSession:
     # ---- görüntü akışı
     def _stream(self, generation: int) -> None:
         try:
-            capture = self._capture_factory()
-        except Exception as exc:  # mss/ekran erişimi hatası
-            log.exception("Ekran yakalama başlatılamadı")
+            source = self._capture_factory()
+        except Exception as exc:  # ekran / kodlayıcı açılamadı
+            log.exception("Görüntü kaynağı başlatılamadı")
             self.cb.on_status(f"Ekran yakalanamadı: {exc}")
             self._end_session(notify_relay=True)
             return
+        window = SendWindow(MAX_IN_FLIGHT)
+        self._window = window
         try:
-            self._injector = self._injector_factory(capture.monitor)
-            mon = capture.monitor
-            self._send({"type": "auth_ok", "width": mon.width, "height": mon.height})
+            self._injector = self._injector_factory(source.monitor)
+            mon = source.monitor
+            self._send({"type": "auth_ok", "width": mon.width, "height": mon.height,
+                        "encoder": source.label})
             self.cb.on_session(True)
             self.cb.on_status("Bağlı: ekranınız karşı tarafça görüntüleniyor.")
-            last = b""
-            while self._is_live(generation):
-                frame = capture.grab_jpeg()
-                if frame == last:
-                    time.sleep(IDLE_SLEEP_S)
-                    continue
-                last = frame
-                self._ack.clear()
-                self._send(frame)
-                self._ack.wait(ACK_TIMEOUT_S)
+            self._force_key.set()
+            self._stream_loop(source, window, RateController(), generation)
         except Exception:
             log.exception("Görüntü akışı hatası")
             self._end_session(notify_relay=True)
         finally:
-            capture.close()
+            window.close()
+            if self._window is window:
+                self._window = None
+            source.close()
+
+    def _stream_loop(self, source: VideoSource, window: SendWindow, rate: RateController,
+                     generation: int) -> None:
+        """Saniyede TARGET_FPS kez: pencerede yer varsa yakala, kodla, gönder."""
+        seq = 0
+        next_at = time.monotonic()
+        while self._is_live(generation):
+            delay = next_at - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            next_at = max(next_at + FRAME_INTERVAL_S, time.monotonic())
+            has_slot = window.wait_for_slot(SLOT_WAIT_S)
+            new_bitrate = rate.update(window.blocked_s)
+            if new_bitrate is not None:
+                source.set_bitrate(new_bitrate)
+                self._force_key.set()  # yeniden açılan kodlayıcı tam kareyle başlamalı
+            if not has_slot:
+                continue
+            packet = source.next_packet(self._force_key.is_set())
+            if packet is None:
+                continue  # ekran değişmedi
+            payload, keyframe = packet
+            if keyframe:
+                self._force_key.clear()
+            seq += 1
+            window.sent(seq)
+            self._send(pack_frame(seq, keyframe, payload))
 
     # ---- girdi
     def _on_input(self, data: dict) -> None:
@@ -406,7 +409,9 @@ class HostSession:
             self._generation += 1
             injector, self._injector = self._injector, None
         self._release_busy()
-        self._ack.set()
+        window = self._window
+        if window is not None:
+            window.close()  # akış thread'i pencere beklerken takılı kalmasın
         if injector is not None:
             try:
                 injector.release_all()

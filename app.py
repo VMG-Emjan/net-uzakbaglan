@@ -23,6 +23,7 @@ from channels import INTERNET, LAN, HostChannels, viewer_link_factory  # noqa: E
 from common import UiDispatcher, enable_dpi_awareness, format_id, load_config, machine_id, save_config  # noqa: E402
 from host import HostCallbacks  # noqa: E402
 from viewer import ViewerCallbacks, ViewerClient, ViewerWindow  # noqa: E402
+from video import unpack_frame  # noqa: E402
 
 BG = "#f4f6f9"
 ACCENT = "#1f6feb"
@@ -177,17 +178,18 @@ class App:
 
         def on_ready(_w: int, _h: int) -> None:
             def open_window() -> None:
-                holder["window"] = ViewerWindow(self.root, client, self._viewer_closed)
+                holder["window"] = ViewerWindow(self.root, client, self._viewer_closed, self.ui.call)
                 self.viewer_window = holder["window"]
             self.ui.call(open_window)
 
-        def on_frame(jpeg: bytes) -> None:
+        def on_frame(data: bytes) -> None:
             window = holder.get("window")
-            if window is None:
-                client.ack()
+            if window is not None:
+                window.push_frame(data)  # çözer, onaylar, çizimi sıraya alır
                 return
-            window.push_frame(jpeg)
-            self.ui.call(window.render_latest)
+            parsed = unpack_frame(data)  # pencere henüz açılmadı: onayla ve atla
+            if parsed is not None:
+                client.ack(parsed[0])
 
         def on_error(message: str) -> None:
             self.ui.call(lambda: messagebox.showerror("Bağlantı", message, parent=self.root))
@@ -236,4 +238,9 @@ def setup_logging() -> None:
 
 if __name__ == "__main__":
     setup_logging()
-    App().run()
+    if "--tani" in sys.argv[1:]:
+        import diagnose
+
+        diagnose.run()
+    else:
+        App().run()

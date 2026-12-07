@@ -13,8 +13,12 @@ HERE = Path(__file__).parent
 HIDDEN_IMPORTS = (
     "pynput.keyboard._win32",
     "pynput.mouse._win32",
+    "diagnose",
 )
-COLLECT_ALL = ("aiortc", "aioice", "av", "pylibsrtp")  # WebRTC'nin C eklentileri ve veri dosyaları
+# WebRTC'nin C eklentileri, H.264 (PyAV), DXGI ekran yakalama (dxcam + comtypes)
+COLLECT_ALL = ("aiortc", "aioice", "av", "pylibsrtp", "dxcam", "comtypes")
+# dxcam "numpy" işleme yolunu kullanıyoruz; OpenCV gereksiz ve exe'yi ~60 MB büyütür
+EXCLUDES = ("cv2",)
 
 
 def main() -> int:
@@ -24,6 +28,8 @@ def main() -> int:
         cmd += ["--hidden-import", module]
     for package in COLLECT_ALL:
         cmd += ["--collect-all", package]
+    for module in EXCLUDES:
+        cmd += ["--exclude-module", module]
     cmd.append("app.py")
     result = subprocess.run(cmd, cwd=HERE)
     if result.returncode == 0:
