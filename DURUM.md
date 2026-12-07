@@ -26,14 +26,15 @@ _Last updated: 2026-12-07 (office-only)_
 - [x] **Renamed to "Ofis Uzaktan Bağlantı" and switched to office-only use** (2026-12-07): window title, messages and exe (`OfisUzaktanBaglanti.exe`) renamed; the internet channel is off (`INTERNET_ENABLED = False`), the "Office only" checkbox is replaced by a fixed note, `p2p.py` is imported only when the internet channel is on, and WebRTC (aiortc, aioice, pylibsrtp, cryptography) is left out of the exe. Exe 65.9 MB → 60.4 MB; verified in the exe: office discovery + wrong-password rejection, and no ntfy / STUN / WebRTC activity in the log
 - [x] `--tani` on a static screen now forces full frames and measures the worst case (it previously measured a single frame)
 - [x] **Remote mouse pointer (`cursor.py`):** the sharing side reads the pointer position and shape (GetCursorInfo + DrawIconEx); the shape is drawn on black and on white and transparency comes from the difference, so colour, monochrome and inverting pointers (text cursor) all work. Shapes are sent once (PNG, 180–650 B), positions only on change (≤ 30/s); shapes are resent when the viewer window opens. The viewer draws the pointer over the image at its real size with the hotspot at the exact position; its own pointer becomes a small dot. Checked visually in a real Tk window. Bug found on the way: an int16 overflow turned white pointer pixels black (fixed, covered by a test)
-- [x] Single exe; tests 46/46 (~16 s)
+- [x] **Clipboard sharing and file transfer, both ways (`clipboard.py`, `transfer.py`, `extras.py`):** text clipboard via the Win32 API (watched with the clipboard sequence number; content from before the session is not sent; incoming text is not echoed back). Files over the session connection in 64 KB chunks with at most 8 unacknowledged (video keeps flowing during a 5 MB transfer), SHA-256 check, `.part` → final name, safe file names, free-space check, partial files deleted on cancel or session end; saved to `Downloads\Ofis Uzaktan Bağlantı`, never opened automatically. **📁 Dosya gönder** / **Alınan dosyalar** buttons in the viewer's top bar and in the host's red banner, with progress text. Both features only after approval (tested). `--tani` reports whether the clipboard is usable. Bugs found on the way: a `file_cancel` could have cancelled the wrong transfer (the two sides number transfers separately), and a finished file was saved as "name (2)" because its own `.part` counted as taken (both fixed, covered by tests)
+- [x] Single exe 60.4 MB; tests 75/75 (~18 s)
 
 ## Where we left off
 
 Every measurement that can be done on a single computer meets the target (30 fps). **Next step: a test between two real computers on the office network.**
 
 - First run `OfisUzaktanBaglanti.exe --tani` on the other computer: see which encoder is chosen and whether it says "30 fps için: YETERLİ" (sufficient for 30 fps).
-- Connect two computers on the same office network. Check the fps / Mbit/s values in the top bar, the remote pointer (does it follow and change shape over text, links, window edges?), the mouse, keyboard (Turkish characters, Ctrl+C/V) and the "Bağlantıyı kes" (Disconnect) button. If something goes wrong, keep the `uzakbaglan.log` file from both sides.
+- Connect two computers on the same office network. Check the fps / Mbit/s values in the top bar, the remote pointer (does it follow and change shape over text, links, window edges?), the mouse, keyboard (Turkish characters, Ctrl+C/V), copying text on one side and pasting it on the other (both ways), sending a large file both ways with **📁 Dosya gönder** (does the video stay smooth?) and the "Bağlantıyı kes" (Disconnect) button. If something goes wrong, keep the `uzakbaglan.log` file from both sides.
 - On first launch, Windows Firewall may ask for permission: allow it for "Private networks" (office discovery requires this).
 
 ## Next steps
@@ -45,5 +46,5 @@ Every measurement that can be done on a single computer meets the target (30 fps
 5. **Exe size and startup time (~8 s):** PyInstaller `--onedir` + an installer, or leaving out unused codecs.
 6. **Internet mode (later, if needed):** set `INTERNET_ENABLED = True`, put WebRTC back into the exe (`exe_derle.py`), test across networks, and for networks where a direct connection does not work add an optional TURN server or a fallback to our own relay server (`relay_server.py` is ready).
 7. **Encrypt the office channel:** self-signed `wss://` instead of `ws://`, or frame encryption with a key derived from the HMAC.
-8. Features (from the Alpemix comparison): clipboard sharing, file transfer, chat, unattended access, multiple monitors.
+8. Features (from the Alpemix comparison): chat, unattended access, multiple monitors; for transfers: drag-and-drop, cancel button, remote folder browsing, images on the clipboard.
 9. Distribution: a code-signing certificate (SmartScreen / antivirus warnings), version number and update check.

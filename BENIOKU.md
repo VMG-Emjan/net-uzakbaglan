@@ -34,6 +34,9 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 | `host.py` | Sharing session: HMAC verification, approval, 30 fps streaming loop, applying input (pynput) |
 | `video.py` | Video pipeline: DXGI capture, H.264 encoder selection, frame header, send window, bitrate control, decoder |
 | `cursor.py` | Remote mouse pointer: reads the pointer position and shape on the sharing side (Windows API), message validation for the viewer |
+| `clipboard.py` | Two-way text clipboard (Windows API, change detection with the clipboard sequence number) |
+| `transfer.py` | Two-way file transfer over the session connection: chunks, send window, SHA-256 check, safe file names |
+| `extras.py` | Opens clipboard + file transfer for an approved session and closes them when it ends; Turkish status texts |
 | `diagnose.py` | `--tani` mode: measures capture + encode capacity and writes it to `tani.txt` |
 | `viewer.py` | Connecting session and the remote screen window |
 | `lan.py` | Embedded relay server + UDP discovery |
@@ -41,7 +44,7 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 | `relay_server.py` | Relay that matches IDs (runs embedded in the office; can also run as a separate server if desired) |
 | `common.py` | Password/HMAC, persistent ID, settings, key mapping, thread → UI bridge |
 
-All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, `keyframe`, `cursor_shape`, `cursor`, H.264 frames), so the session logic is independent of the channel.
+All channels carry the same message protocol (`register`, `peer_joined`, `challenge`, `auth`, `auth_ok`, `input`, `ack`, `keyframe`, `cursor_shape`, `cursor`, `clipboard`, `file_*`, H.264 frames and file chunks), so the session logic is independent of the channel.
 
 ## Video pipeline (30 fps)
 
@@ -66,6 +69,23 @@ Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (seq
 
 **Diagnostics:** `OfisUzaktanBaglanti.exe --tani` measures how many fps capture + encoding can reach on this computer (if the screen is static, it forces full frames and measures the worst case) and writes the result to `tani.txt` next to the exe (it does not connect to the network).
 
+## Clipboard sharing and file transfer
+
+Both work in both directions and only inside an **approved** session (messages that arrive before approval are ignored).
+
+**Clipboard (text):** each side watches its own clipboard with the Windows clipboard sequence number (the text is read only when it changes). Newly copied text is sent as `{"type": "clipboard", "text"}` and written to the other side's clipboard; text that came from the other side is not echoed back. Whatever was on the clipboard **before** the session started is not sent. Limit: 1,000,000 characters.
+
+**Files:** **📁 Dosya gönder** (Send file) in the viewer's top bar or in the host's red banner; **Alınan dosyalar** (Received files) opens the folder.
+
+```
+file_start {id, name, size}  →  chunks  b"F" | id | ≤ 64 KB  →  file_end {id, sha256}
+           ←  file_ack {id, received} per chunk            ←  file_done / file_error
+```
+
+- At most 8 chunks (~512 KB) are unacknowledged at a time, so a large file does not freeze the video (measured: video keeps flowing during a 5 MB transfer).
+- Received files are written as `name.part` in `Downloads\Ofis Uzaktan Bağlantı` and renamed only if the size and SHA-256 match; existing files are never overwritten (`name (2).ext`). Nothing is opened automatically.
+- The incoming name is cleaned: folder separators (`..\`, `C:\…`), forbidden characters and reserved Windows names (`CON`, `NUL`, …) cannot escape the folder. The transfer is refused if the disk does not have enough free space. If the session ends, unfinished `.part` files are deleted.
+
 ## Security
 
 - **Password:** never sent over the network. The sharing side sends a random *nonce*, and the connecting side returns `HMAC-SHA256(password, nonce)`.
@@ -80,5 +100,5 @@ Viewer:  H.264 decode + scale to window size (~2 ms) → draw in Tk → ack (seq
 - A direct connection does not work on every network (roughly 1–2 in 10 attempts fail; symmetric NAT, CGNAT, some corporate firewalls). There is no relay (TURN) server.
 - Office discovery only works within the same subnet (broadcasts do not cross VLANs).
 - Primary screen only. If the pointer moves to another monitor on the sharing side, it disappears from the view until it comes back.
-- No file transfer, clipboard sharing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
+- Clipboard sharing is text only (no images or copied files; send files with **📁 Dosya gönder**). No remote file browsing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
 - The exe is unsigned: SmartScreen may show an "Unknown publisher" warning.
