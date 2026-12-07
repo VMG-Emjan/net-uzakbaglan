@@ -38,6 +38,13 @@ class SessionExtras:
     def send_files(self, paths: list[str | Path]) -> None:
         self.transfers.send_files(paths)
 
+    def cancel_transfers(self) -> None:
+        self.transfers.cancel_all()
+
+    @property
+    def transfer_active(self) -> bool:
+        return self.transfers.active
+
     @property
     def download_dir(self) -> Path:
         return self.transfers.download_dir
@@ -74,6 +81,9 @@ def describe(kind: str, info: dict) -> str:
         return f"Gönderildi: {name} ({human_size(info.get('total', 0))})"
     if kind == "received":
         return f"Alındı: {name} → İndirilenler\\Ofis Uzaktan Bağlantı"
+    if kind == "cancelled":
+        reason = info.get("error")
+        return f"İptal edildi: {name}" + (f" ({reason})" if reason else "")
     if kind == "failed":
         return f"Aktarılamadı: {name} — {info.get('error', 'bilinmeyen hata')}"
     if kind == "clipboard_in":

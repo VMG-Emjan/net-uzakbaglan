@@ -10,7 +10,7 @@ A single-exe remote desktop program (Python) for use **inside an office network*
 No server, no internet: peers find each other by UDP broadcast and connect directly.
 
 [![Python](https://img.shields.io/badge/Python-single%20exe-3776ab?style=flat-square&logo=python&logoColor=white)](exe_derle.py)
-[![Tests](https://img.shields.io/badge/tests-75%20passed-2ea44f?style=flat-square)](#quality)
+[![Tests](https://img.shields.io/badge/tests-80%20passed-2ea44f?style=flat-square)](#quality)
 [![Video](https://img.shields.io/badge/video-1080p%2030%20fps%20H.264-f4c430?style=flat-square)](BENIOKU.md#architecture)
 [![Network](https://img.shields.io/badge/network-office%20LAN%20only-24292f?style=flat-square)](BENIOKU.md)
 
@@ -37,7 +37,7 @@ No server, no internet: peers find each other by UDP broadcast and connect direc
 - Every computer that opens the program gets a permanent 9-digit ID and a new password on every launch; you connect using the other side's ID and password.
 - **Office network only:** no server and no internet needed; the ID is found on the local network via UDP broadcast and the connection is made directly. The program does not contact any external service, and the screen never leaves the local network.
 - **Video: 1080p, 30 fps, ~2–4 Mbit/s.** GPU screen capture via DXGI, H.264 encoding (NVIDIA → Intel → AMD → software; the first one that works), and a stream that adapts itself to the network. The remote mouse pointer is shown in its real shape (arrow, text cursor, hand…).
-- **Clipboard sharing and file transfer, both ways:** text copied on one side can be pasted on the other; files go over the same connection with **📁 Dosya gönder** (Send file) and land in `Downloads\Ofis Uzaktan Bağlantı`, checked with SHA-256 and never opened automatically. A large file does not freeze the video.
+- **Clipboard sharing and file transfer, both ways:** text copied on one side can be pasted on the other; files go over the same connection — **drag them onto the window** or use **📁 Dosya gönder** (Send file), stop them any time with **✕ İptal** (Cancel) — and land in `Downloads\Ofis Uzaktan Bağlantı`, checked with SHA-256 and never opened automatically. A large file does not freeze the video.
 - The password is never sent over the network (it is proven with HMAC); even if the password is correct, no image is sent and mouse/keyboard do not work until the person sharing the screen **gives approval**; a red warning banner stays visible for the whole session.
 - **Internet mode (currently disabled):** the code for connecting across networks (Google STUN + encrypted ntfy.sh introduction + WebRTC, `p2p.py`) stays in the repository and is tested, but it is switched off (`INTERNET_ENABLED = False` in `common.py`) and not included in the exe.
 
@@ -74,7 +74,7 @@ Usage steps, the LAN/internet architecture diagram and the role of each file: [B
 
 ## Quality
 
-- `python -m pytest -q tests`: 75 passed (2026-12-07, after adding the remote pointer, clipboard sharing and file transfer; the internet test ran because outbound HTTP was allowed).
+- `python -m pytest -q tests`: 80 passed (2026-12-07, after adding the remote pointer, clipboard sharing, file transfer, drag-and-drop and cancel; the internet test ran because outbound HTTP was allowed).
 - Earlier run for the screenshots in this README: 45 passed, 1 skipped (internet test; outbound HTTP blocked on purpose).
 
 ## Known limitations

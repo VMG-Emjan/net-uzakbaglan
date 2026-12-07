@@ -37,6 +37,7 @@ Testing on the same computer: copy the exe into **two separate folders** and ope
 | `clipboard.py` | Two-way text clipboard (Windows API, change detection with the clipboard sequence number) |
 | `transfer.py` | Two-way file transfer over the session connection: chunks, send window, SHA-256 check, safe file names |
 | `extras.py` | Opens clipboard + file transfer for an approved session and closes them when it ends; Turkish status texts |
+| `dragdrop.py` | Drag-and-drop of files onto a Tk window on Windows (`WM_DROPFILES`) |
 | `diagnose.py` | `--tani` mode: measures capture + encode capacity and writes it to `tani.txt` |
 | `viewer.py` | Connecting session and the remote screen window |
 | `lan.py` | Embedded relay server + UDP discovery |
@@ -75,7 +76,9 @@ Both work in both directions and only inside an **approved** session (messages t
 
 **Clipboard (text):** each side watches its own clipboard with the Windows clipboard sequence number (the text is read only when it changes). Newly copied text is sent as `{"type": "clipboard", "text"}` and written to the other side's clipboard; text that came from the other side is not echoed back. Whatever was on the clipboard **before** the session started is not sent. Limit: 1,000,000 characters.
 
-**Files:** **📁 Dosya gönder** (Send file) in the viewer's top bar or in the host's red banner; **Alınan dosyalar** (Received files) opens the folder.
+**Files:** drag files from Explorer onto the viewer window (or, on the sharing side, onto the main window during a session), or use **📁 Dosya gönder** (Send file) in the viewer's top bar or in the host's red banner. **✕ İptal** (Cancel) is enabled while a transfer is running: it empties the queue, stops the file being sent and refuses the file being received; the other side is told and deletes the partial file. **Alınan dosyalar** (Received files) opens the folder. Dropped folders are skipped (with a note); drag the files inside them instead.
+
+Drag-and-drop uses Windows' own `WM_DROPFILES` message (no extra library, `dragdrop.py`). The window procedure only puts the dropped paths in a queue; Tk picks them up every 100 ms. Calling into Tk from inside the window procedure crashes Python, so this split is required.
 
 ```
 file_start {id, name, size}  →  chunks  b"F" | id | ≤ 64 KB  →  file_end {id, sha256}
@@ -100,5 +103,5 @@ file_start {id, name, size}  →  chunks  b"F" | id | ≤ 64 KB  →  file_end {
 - A direct connection does not work on every network (roughly 1–2 in 10 attempts fail; symmetric NAT, CGNAT, some corporate firewalls). There is no relay (TURN) server.
 - Office discovery only works within the same subnet (broadcasts do not cross VLANs).
 - Primary screen only. If the pointer moves to another monitor on the sharing side, it disappears from the view until it comes back.
-- Clipboard sharing is text only (no images or copied files; send files with **📁 Dosya gönder**). No remote file browsing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
+- Clipboard sharing is text only (no images or copied files; drag files onto the window or use **📁 Dosya gönder**). Folders cannot be sent as a whole. No remote file browsing, chat or Ctrl+Alt+Del; input cannot be sent to UAC / administrator windows.
 - The exe is unsigned: SmartScreen may show an "Unknown publisher" warning.

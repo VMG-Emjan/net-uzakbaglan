@@ -392,6 +392,16 @@ class HostSession:
     def can_send_files(self) -> bool:
         return self._extras is not None and self._state == self.STREAMING
 
+    @property
+    def transfer_active(self) -> bool:
+        extras = self._extras
+        return extras is not None and extras.transfer_active
+
+    def cancel_transfers(self) -> None:
+        extras = self._extras
+        if extras is not None:
+            extras.cancel_transfers()
+
     def send_files(self, paths: list) -> bool:
         """Paylaşan taraftan izleyiciye dosya gönderir (yalnızca onaylı oturumda)."""
         extras = self._extras

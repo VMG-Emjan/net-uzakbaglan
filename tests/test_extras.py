@@ -304,3 +304,117 @@ def test_extras_are_ignored_before_approval(server_url, tmp_path):
     finally:
         client.close()
         host.stop()
+
+
+# ---------------------------------------------------------------- iptal
+def slow_pair(tmp_path, monkeypatch):
+    """Alan tarafı kapıyla yavaşlatılmış çift: aktarım iptal edilene kadar sürer."""
+    a, b, events, pipe = make_pair(tmp_path)
+    original, gate = b.handle_bytes, threading.Event()
+    monkeypatch.setattr(b, "handle_bytes", lambda data: (gate.wait(), original(data))[1])
+    return a, b, events, gate
+
+
+def test_sender_cancel_stops_current_and_queued_and_cleans_receiver(tmp_path, monkeypatch):
+    a, b, events, gate = slow_pair(tmp_path, monkeypatch)
+    a.send_files([write_file(tmp_path / "bir.bin", 2 * 1024 * 1024), write_file(tmp_path / "iki.bin", 10)])
+    assert wait_for(lambda: a.active and b.active)
+    a.cancel_all()
+    gate.set()
+    assert wait_for(lambda: kinds(events["a"]).count("cancelled") == 2)       # giden + sıradaki
+    assert wait_for(lambda: "cancelled" in kinds(events["b"]))                # alan taraf da bilgilendi
+    assert wait_for(lambda: not a.active and not b.active)
+    assert list((tmp_path / "b_in").iterdir()) == []                          # yarım .part silindi
+    assert "sent" not in kinds(events["a"])
+    a.close(), b.close()
+
+
+def test_receiver_cancel_stops_sender(tmp_path, monkeypatch):
+    a, b, events, gate = slow_pair(tmp_path, monkeypatch)
+    a.send_files([write_file(tmp_path / "büyük.bin", 2 * 1024 * 1024)])
+    assert wait_for(lambda: b.active)
+    b.cancel_all()
+    gate.set()
+    assert wait_for(lambda: "failed" in kinds(events["a"]))
+    assert "Alan taraf iptal etti" in dict(events["a"])["failed"]["error"]
+    assert dict(events["b"])["cancelled"]["name"] == "büyük.bin"
+    assert list((tmp_path / "b_in").iterdir()) == []
+    a.close(), b.close()
+
+
+def test_describe_cancelled():
+    assert describe("cancelled", {"name": "a.pdf"}) == "İptal edildi: a.pdf"
+    assert describe("cancelled", {"name": "a.pdf", "error": "Gönderen iptal etti"}).endswith("(Gönderen iptal etti)")
+
+
+# ---------------------------------------------------------------- sürükle-bırak
+def test_split_drop_and_summary(tmp_path):
+    from dragdrop import split_drop
+    from viewer import drop_summary
+
+    folder = tmp_path / "klasör"
+    folder.mkdir()
+    files, folders = split_drop([str(write_file(tmp_path / "a.txt", 1)), str(folder)])
+    assert [f.name for f in files] == ["a.txt"] and folders == [folder]
+    assert drop_summary(files, folders) == "1 dosya sıraya alındı · 1 klasör atlandı (klasör gönderilemez, içindeki dosyaları seçin)"
+
+
+def post_drop(hwnd: int, paths: list[str]) -> None:
+    """Gezgin'in yaptığı gibi: DROPFILES yapısını belleğe kur, pencereye WM_DROPFILES gönder."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    kernel32, user32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    kernel32.GlobalAlloc.restype = w.HGLOBAL
+    kernel32.GlobalAlloc.argtypes = [w.UINT, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [w.HGLOBAL]
+    kernel32.GlobalUnlock.argtypes = [w.HGLOBAL]
+    user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+    names = ("\0".join(paths) + "\0\0").encode("utf-16-le")
+    header = (20).to_bytes(4, "little") + bytes(12) + (1).to_bytes(4, "little")  # pFiles, pt, fNC, fWide
+    handle = kernel32.GlobalAlloc(0x0042, len(header) + len(names))           # GHND
+    pointer = kernel32.GlobalLock(handle)
+    ctypes.memmove(pointer, header + names, len(header) + len(names))
+    kernel32.GlobalUnlock(handle)
+    assert user32.PostMessageW(hwnd, 0x0233, handle, 0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WM_DROPFILES Windows'a özgü")
+def test_real_window_receives_dropped_files(tmp_path):
+    import tkinter as tk
+
+    from dragdrop import DropTarget
+
+    root = tk.Tk()
+    root.geometry("200x100+10+10")
+    received: list = []
+    target = DropTarget(root, lambda files, folders: received.append((files, folders)))
+    try:
+        assert target.enabled
+        dropped = [str(write_file(tmp_path / "çizim ŞÖ.dwg", 5)), str(tmp_path)]
+        post_drop(target._hwnd, dropped)
+        for _ in range(100):
+            root.update()
+            if received:
+                break
+            threading.Event().wait(0.02)
+        assert received, "bırakılan dosyalar gelmedi"
+        files, folders = received[0]
+        assert [f.name for f in files] == ["çizim ŞÖ.dwg"] and folders == [tmp_path]
+        # Sarılmış pencere işleyicisinden geçen diğer mesajlar: boyut değişimi ve X ile kapatma
+        # (kapatma işleyicisi Python'dur; burada Tcl'e yanlış yeniden giriş süreci çökertirdi)
+        closed: list = []
+        root.protocol("WM_DELETE_WINDOW", lambda: closed.append(True))
+        root.geometry("420x260+30+30")
+        import ctypes
+        ctypes.WinDLL("user32").PostMessageW(target._hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        for _ in range(100):
+            root.update()
+            if closed:
+                break
+            threading.Event().wait(0.02)
+        assert closed, "kapatma işleyicisi çalışmadı"
+    finally:
+        target.detach()
+        root.destroy()

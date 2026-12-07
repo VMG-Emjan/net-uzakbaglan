@@ -13,6 +13,7 @@ from websockets.sync.client import connect
 
 from common import LinkError, auth_mac, key_token
 from cursor import MAX_CACHED_SHAPES, decode_shape, valid_position
+from dragdrop import DropTarget
 from extras import SessionExtras, describe
 from transfer import FILE_TYPES
 from video import VideoReceiver
@@ -23,7 +24,9 @@ MOTION_INTERVAL_S = 0.025
 WHEEL_STEP = 120
 TK_BUTTONS = {1: "left", 2: "middle", 3: "right"}
 STATS_INTERVAL_S = 1.0
+CANCEL_REFRESH_MS = 500
 BAR_BG = "#1d2a3a"
+STATUS_BG = "#16202c"
 
 
 @dataclass
@@ -175,6 +178,16 @@ class ViewerClient:
         return True
 
 
+def drop_summary(files: list, folders: list) -> str:
+    """Bırakılan dosyalar için kısa Türkçe durum metni."""
+    parts = []
+    if files:
+        parts.append(f"{len(files)} dosya sıraya alındı")
+    if folders:
+        parts.append(f"{len(folders)} klasör atlandı (klasör gönderilemez, içindeki dosyaları seçin)")
+    return " · ".join(parts) or "Bırakılan öğe yok"
+
+
 def open_folder(path) -> None:
     """Klasörü Windows Gezgini'nde açar (yoksa oluşturur)."""
     import os
@@ -215,8 +228,14 @@ class ViewerWindow:
         tk.Button(bar, text="Bağlantıyı kes", command=self.close).pack(side="right", padx=8, pady=3)
         tk.Button(bar, text="Alınan dosyalar", command=self._open_downloads).pack(side="right", padx=2, pady=3)
         tk.Button(bar, text="📁 Dosya gönder", command=self._choose_files).pack(side="right", padx=2, pady=3)
-        self._transfer_var = tk.StringVar(value="Pano paylaşımı açık · dosya göndermek için 📁")
-        tk.Label(bar, textvariable=self._transfer_var, fg="#d8e2ec", bg=BAR_BG).pack(side="right", padx=10)
+        self._cancel_btn = tk.Button(bar, text="✕ İptal", command=self._cancel_transfers, state="disabled")
+        self._cancel_btn.pack(side="right", padx=2, pady=3)
+        # Aktarım durumu kendi satırında: üst çubukta düğmelerle yan yana sığmıyor, kesiliyordu
+        status_row = tk.Frame(self.top, bg=STATUS_BG)
+        status_row.pack(fill="x")
+        self._transfer_var = tk.StringVar(value="Pano paylaşımı açık · dosyaları buraya sürükleyin ya da 📁")
+        tk.Label(status_row, textvariable=self._transfer_var, fg="#d8e2ec", bg=STATUS_BG,
+                 anchor="w").pack(side="left", padx=10, pady=1)
 
         # Uzak imleç görüntünün üstüne çizilir; yerel imleç küçük bir nokta olur (iki ok üst üste binmesin)
         self.canvas = tk.Canvas(self.top, bg="#111", highlightthickness=0, cursor="dot")
@@ -241,6 +260,8 @@ class ViewerWindow:
         self._bind_input()
         self.canvas.focus_set()
         client.request_keyframe()  # pencere açılmadan gelen kareler atlandı: tam kareyle başla
+        self._drop = DropTarget(self.top, self._on_drop)  # pencereye bırakılan dosyalar karşıya gider
+        self._refresh_cancel()
 
     # ---- görüntü
     def push_frame(self, data: bytes) -> None:
@@ -299,6 +320,33 @@ class ViewerWindow:
         if paths:
             extras.send_files(list(paths))
             self._transfer_var.set(f"{len(paths)} dosya sıraya alındı…")
+
+    def _on_drop(self, files: list, folders: list) -> None:
+        """Tk ana thread'inden: pencereye bırakılan dosyaları gönder (klasörler atlanır)."""
+        extras = self._client.extras
+        if extras is None:
+            self._transfer_var.set("Dosya aktarımı bu bağlantıda kullanılamıyor.")
+            return
+        self._transfer_var.set(drop_summary(files, folders))
+        if files:
+            extras.send_files(files)
+        self._refresh_cancel()
+
+    def _cancel_transfers(self) -> None:
+        extras = self._client.extras
+        if extras is not None:
+            extras.cancel_transfers()
+            self._transfer_var.set("İptal ediliyor…")
+        self.canvas.focus_set()
+
+    def _refresh_cancel(self) -> None:
+        """İptal düğmesi yalnızca bir aktarım sürerken etkin (yarım saniyede bir bakılır)."""
+        if self._closed:
+            return
+        extras = self._client.extras
+        active = extras is not None and extras.transfer_active
+        self._cancel_btn.configure(state="normal" if active else "disabled")
+        self.top.after(CANCEL_REFRESH_MS, self._refresh_cancel)
 
     def _open_downloads(self) -> None:
         extras = self._client.extras
@@ -440,5 +488,6 @@ class ViewerWindow:
             self._client.send_input({"kind": "key", "token": token, "down": False})
         self._down_keys.clear()
         self._client.close()
+        self._drop.detach()  # pencere işleyicisini pencere yok edilmeden önce geri koy
         self.top.destroy()
         self._on_close()

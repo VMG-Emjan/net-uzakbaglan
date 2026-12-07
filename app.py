@@ -33,7 +33,8 @@ from common import (  # noqa: E402
 from host import HostCallbacks  # noqa: E402
 from extras import default_extras  # noqa: E402
 from transfer import default_download_dir  # noqa: E402
-from viewer import ViewerCallbacks, ViewerClient, ViewerWindow, open_folder  # noqa: E402
+from dragdrop import DropTarget  # noqa: E402
+from viewer import CANCEL_REFRESH_MS, ViewerCallbacks, ViewerClient, ViewerWindow, drop_summary, open_folder  # noqa: E402
 from video import unpack_frame  # noqa: E402
 
 BG = "#f4f6f9"
@@ -57,6 +58,9 @@ class App:
         self.viewer_window: ViewerWindow | None = None
         self._build()
         self._start_host()
+        # oturum sırasında ana pencereye bırakılan dosyalar izleyiciye gider
+        self._drop = DropTarget(self.root, self._host_drop)
+        self._refresh_host_cancel()
 
     # ---------------------------------------------------------------- arayüz
     def _panel(self, parent, title: str) -> tk.Frame:
@@ -72,6 +76,9 @@ class App:
         tk.Button(self.banner, text="Alınan dosyalar",
                   command=lambda: open_folder(default_download_dir())).pack(side="right", padx=2)
         tk.Button(self.banner, text="📁 Dosya gönder", command=self._host_send_files).pack(side="right", padx=2)
+        self.host_cancel_btn = tk.Button(self.banner, text="✕ İptal", state="disabled",
+                                         command=lambda: self.host and self.host.cancel_transfers())
+        self.host_cancel_btn.pack(side="right", padx=2)
 
         body = tk.Frame(self.root, bg=BG, padx=14, pady=12)
         body.pack(fill="both", expand=True)
@@ -169,6 +176,22 @@ class App:
         if self.host:
             self.host.end_current_session()
 
+    def _host_drop(self, files: list, folders: list) -> None:
+        """Ana pencereye bırakılan dosyalar: bağlı oturum varsa izleyiciye gönder."""
+        if not files and not folders:
+            return
+        if not files or self.host is None or not self.host.send_files(files):
+            self.status_var.set("Dosya göndermek için önce bir oturum bağlı olmalı." if files
+                                else drop_summary(files, folders))
+            return
+        self.status_var.set(drop_summary(files, folders))
+
+    def _refresh_host_cancel(self) -> None:
+        """İptal düğmesi yalnızca bir aktarım sürerken etkin (yarım saniyede bir bakılır)."""
+        active = self.host is not None and self.host.transfer_active
+        self.host_cancel_btn.configure(state="normal" if active else "disabled")
+        self.root.after(CANCEL_REFRESH_MS, self._refresh_host_cancel)
+
     def _host_send_files(self) -> None:
         """Paylaşan taraftan, bağlı izleyiciye dosya gönder."""
         from tkinter import filedialog
@@ -258,6 +281,7 @@ class App:
 
     # ---------------------------------------------------------------- çıkış
     def _quit(self) -> None:
+        self._drop.detach()
         if self.host:
             self.host.stop()
         if self.viewer_window:

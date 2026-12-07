@@ -94,7 +94,7 @@ class _Outgoing:
     size: int
     acked: int = 0
     result: str | None = None        # "done" / hata metni
-    cancelled: bool = False
+    cancelled: bool = False          # bu taraftaki kullanıcı "İptal"e bastı
     cond: threading.Condition = field(default_factory=threading.Condition)
 
 
@@ -152,9 +152,42 @@ class TransferManager:
             self._outgoing[out.id] = out
         try:
             self._stream(out)
+        except Exception:
+            if out.result is None:  # karşı taraf hata bildirmediyse yarım .part dosyasını silsin
+                self._send_json({"type": "file_cancel", "id": out.id})
+            if out.cancelled:
+                self._on_event("cancelled", {"name": path.name, "direction": "out"})
+                return
+            raise
         finally:
             with self._lock:
                 self._outgoing.pop(out.id, None)
+
+    # ---- iptal
+    @property
+    def active(self) -> bool:
+        """Gönderilen, sırada bekleyen ya da alınan bir aktarım var mı?"""
+        return bool(self._outgoing or self._incoming or not self._queue.empty())
+
+    def cancel_all(self) -> None:
+        """Bu taraftaki kullanıcı iptal etti: sırayı boşalt, gideni durdur, geleni reddet."""
+        dropped = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+                dropped += 1
+            except queue.Empty:
+                break
+        if dropped:
+            self._on_event("cancelled", {"name": f"sıradaki {dropped} dosya", "direction": "out"})
+        with self._lock:
+            outgoing = list(self._outgoing.values())
+        for out in outgoing:
+            with out.cond:
+                out.cancelled = True
+                out.cond.notify_all()
+        for transfer_id in list(self._incoming):
+            self._drop_incoming(transfer_id, "Alan taraf iptal etti", event="cancelled")
 
     def _stream(self, out: _Outgoing) -> None:
         info = {"name": out.path.name, "direction": "out", "total": out.size}
@@ -209,7 +242,7 @@ class TransferManager:
         elif kind == "file_cancel":
             # Yalnızca gönderen yollar ve onun kimliğiyle (= bizim GELEN aktarımımız) ilgilidir.
             # İki tarafın kimlik sayaçları ayrıdır; bizim giden aktarımımızı durdurmak "file_error" ile olur.
-            self._drop_incoming(message.get("id"), "Gönderen iptal etti", notify=False)
+            self._drop_incoming(message.get("id"), "Gönderen iptal etti", notify=False, event="cancelled")
         elif kind == "file_start":
             self._start_incoming(message)
         elif kind == "file_end":
@@ -287,7 +320,8 @@ class TransferManager:
         self._on_event("received", {"name": final.name, "direction": "in", "total": incoming.size,
                                     "path": str(final)})
 
-    def _drop_incoming(self, transfer_id: object, error: str, notify: bool = True) -> None:
+    def _drop_incoming(self, transfer_id: object, error: str, notify: bool = True,
+                       event: str = "failed") -> None:
         incoming = self._incoming.pop(transfer_id, None)  # type: ignore[arg-type]
         if incoming is None:
             return
@@ -297,7 +331,7 @@ class TransferManager:
             incoming.part.unlink(missing_ok=True)
         if notify:
             self._reject(transfer_id, error)
-        self._on_event("failed", {"name": incoming.name, "direction": "in", "error": error})
+        self._on_event(event, {"name": incoming.name, "direction": "in", "error": error})
 
     # ---- kapanış
     def close(self) -> None:

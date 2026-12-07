@@ -93,6 +93,14 @@ class HostChannels:
         return any(session.send_files(paths) for session in self._sessions.values()
                    if session.can_send_files)
 
+    @property
+    def transfer_active(self) -> bool:
+        return any(session.transfer_active for session in self._sessions.values())
+
+    def cancel_transfers(self) -> None:
+        for session in self._sessions.values():
+            session.cancel_transfers()
+
     def end_current_session(self) -> None:
         for session in self._sessions.values():
             session.end_current_session()
