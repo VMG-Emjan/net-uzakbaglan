@@ -1,6 +1,7 @@
 """Tek exe üretir: dist/OfisUzaktanBaglanti.exe
 
-Kullanım:  python exe_derle.py
+Kullanım:  python exe_derle.py [--version-file DOSYA]
+          (--version-file: tools/version_info.py ile üretilen ürün adı / sürüm bilgisi)
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ def main() -> int:
         cmd += ["--collect-all", package]
     for module in EXCLUDES:
         cmd += ["--exclude-module", module]
+    if "--version-file" in sys.argv[1:]:
+        cmd += ["--version-file", str(Path(sys.argv[sys.argv.index("--version-file") + 1]).resolve())]
     cmd.append("app.py")
     result = subprocess.run(cmd, cwd=HERE)
     if result.returncode == 0:

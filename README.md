@@ -13,12 +13,13 @@ No server, no internet: peers find each other by UDP broadcast and connect direc
 [![Tests](https://img.shields.io/badge/tests-80%20passed-2ea44f?style=flat-square)](#quality)
 [![Video](https://img.shields.io/badge/video-1080p%2030%20fps%20H.264-f4c430?style=flat-square)](BENIOKU.md#architecture)
 [![Network](https://img.shields.io/badge/network-office%20LAN%20only-24292f?style=flat-square)](BENIOKU.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 
 <sub>**English** · [Türkçe sürüm (Releases)](https://github.com/VMG-Emjan/net-uzakbaglan/releases/tag/turkce)</sub>
 
 > 🇹🇷 **Türkçe sürüm:** Bu projenin Türkçe belgeli hâli [Releases → Türkçe sürüm](https://github.com/VMG-Emjan/net-uzakbaglan/releases/tag/turkce) altında. *(A Turkish-language edition is available under Releases.)*
 
-<a href="#get-started"><img alt="Get started" src="https://img.shields.io/badge/Get%20started-4493F8?style=for-the-badge" height="40"></a> <a href="BENIOKU.md"><img alt="Usage and architecture" src="https://img.shields.io/badge/Usage%20%26%20architecture-24292f?style=for-the-badge" height="40"></a> <a href="DURUM.md"><img alt="Status" src="https://img.shields.io/badge/Status%20%26%20next%20steps-24292f?style=for-the-badge" height="40"></a>
+<a href="#get-started"><img alt="Get started" src="https://img.shields.io/badge/Get%20started-4493F8?style=for-the-badge" height="40"></a> <a href="BENIOKU.md"><img alt="Usage and architecture" src="https://img.shields.io/badge/Usage%20%26%20architecture-24292f?style=for-the-badge" height="40"></a> <a href="DURUM.md"><img alt="Status" src="https://img.shields.io/badge/Status%20%26%20next%20steps-24292f?style=for-the-badge" height="40"></a> <a href="#code-signing-policy"><img alt="Code signing policy" src="https://img.shields.io/badge/Code%20signing%20%26%20privacy-24292f?style=for-the-badge" height="40"></a>
 
 <br />
 
@@ -83,6 +84,47 @@ Usage steps, the LAN/internet architecture diagram and the role of each file: [B
 - Internet mode is switched off and not in the exe.
 - Windows only (DXGI capture, Windows API pointer).
 
+## Code signing policy
+
+> The source is MIT-licensed. The Windows executable also bundles third-party components (including GPL FFmpeg codecs and LGPL pynput), so the executable as a whole is distributed under GPL-2.0-or-later terms: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+(application pending — current releases are unsigned).
+
+- Committers and reviewers: [VMG-Emjan](https://github.com/VMG-Emjan)
+- Approvers: [VMG-Emjan](https://github.com/VMG-Emjan)
+- Build: every release binary is built from this repository's source by GitHub Actions
+  ([`.github/workflows/release.yml`](.github/workflows/release.yml), PyInstaller via [`exe_derle.py`](exe_derle.py)) and each release is approved manually.
+
+**Download:** [github.com/VMG-Emjan/net-uzakbaglan/releases](https://github.com/VMG-Emjan/net-uzakbaglan/releases).
+This project uses SignPath Foundation for code signing once its application is accepted; until then the exe is unsigned.
+
+### Privacy policy
+
+The released exe makes **no internet connections**: internet mode is switched off (`INTERNET_ENABLED = False` in
+[`common.py`](common.py)) and its code (`p2p.py`, `aiortc`, `cryptography`) is excluded from the exe. There is no
+telemetry, no update check and no account. Network traffic stays on the local network and happens only while the
+program is open:
+
+| Connection | When | What is sent |
+|---|---|---|
+| UDP port 47888, listening on all interfaces | while the program is open | it answers a LAN broadcast that asks for **this computer's exact 9-digit ID** with that ID and a TCP port number |
+| UDP broadcast to 255.255.255.255:47888 and 127.0.0.1 | when *you* click connect | the 9-digit ID you typed |
+| WebSocket server on a random TCP port, all interfaces | while the program is open | nothing until a peer connects; the password is never sent (HMAC challenge only) |
+| WebSocket session between the two computers on the LAN | only after the correct password **and** an explicit "Yes" from the person at the shared computer | screen video, mouse pointer shape, mouse/keyboard input, clipboard text (both ways) and files the users choose to send |
+
+Note: the LAN session is plain WebSocket (`ws://`), not TLS: other devices on the same network segment could observe
+the session traffic. Use it only on a network you trust.
+
+Files kept on disk: `config.json` (the computer ID and settings) and `uzakbaglan.log` next to the exe, `tani.txt`
+after `--tani`, and received files in `Downloads\Ofis Uzaktan Bağlantı`.
+
+Optional internet mode (source only, off by default, not in the exe): if a developer turns it on and builds it
+themselves, it would contact [ntfy.sh](https://ntfy.sh) (AES-GCM-encrypted connection offers/answers, topic derived
+from the computer ID; [ntfy privacy policy](https://ntfy.sh/docs/privacy/)) and Google STUN servers
+`stun.l.google.com` / `stun1.l.google.com` (to learn the public IP address; [Google privacy policy](https://policies.google.com/privacy)),
+and then send the session peer-to-peer over WebRTC (DTLS-encrypted).
+
 ## Documentation
 
-Detailed usage and architecture: [BENIOKU.md](BENIOKU.md). Where we left off and next steps: [DURUM.md](DURUM.md).
+Detailed usage and architecture: [BENIOKU.md](BENIOKU.md). Where we left off and next steps: [DURUM.md](DURUM.md). Code signing and privacy: [Code signing policy](#code-signing-policy). License: [MIT](LICENSE).
