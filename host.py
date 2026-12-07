@@ -18,6 +18,8 @@ from websockets.sync.client import connect
 
 from common import is_valid_token, new_nonce, new_password, verify_mac
 from cursor import default_tracker
+from extras import SessionExtras, describe
+from transfer import FILE_TYPES
 from video import TARGET_FPS, Monitor, RateController, ScreenVideoSource, SendWindow, pack_frame
 
 log = logging.getLogger("host")
@@ -114,6 +116,8 @@ class HostCallbacks:
     on_session: Callable[[bool], None]
     # ask_consent(reply) -> kullanıcıya sorar, cevabı reply(True/False) ile verir
     ask_consent: Callable[[Callable[[bool], None]], None]
+    # pano / dosya olayları: (tür, bilgi) — "progress", "sent", "received", "failed", "clipboard_in/out"
+    on_transfer: Callable[[str, dict], None] | None = None
 
 
 class PasswordBox:
@@ -159,6 +163,8 @@ class HostSession:
         capture_factory: Callable[[], VideoSource] = default_video_source,
         injector_factory: Callable[[Monitor], Injector] = InputInjector,
         cursor_factory: Callable[[Monitor], object] | None = default_tracker,
+        # pano + dosya aktarımı; None = kapalı (testler). Uygulama extras.default_extras verir.
+        extras_factory: Callable[..., SessionExtras] | None = None,
         password_box: PasswordBox | None = None,
         busy_lock: threading.Lock | None = None,
         machine_id: str = "",
@@ -184,6 +190,8 @@ class HostSession:
         self._force_key = threading.Event()
         self._cursor_factory = cursor_factory
         self._cursor_reset = threading.Event()  # izleyici penceresi yenilendi: imleç şekillerini yeniden yolla
+        self._extras_factory = extras_factory
+        self._extras: SessionExtras | None = None
         self._ws = None
         self._injector: Injector | None = None
         self._stopped = threading.Event()
@@ -232,6 +240,8 @@ class HostSession:
                 for message in ws:
                     if isinstance(message, str):
                         self._handle(message)
+                    else:
+                        self._handle_binary(message)
         except (OSError, InvalidURI, WebSocketException, TimeoutError) as exc:
             log.warning("Host bağlantı hatası (%s): %s", self.name, exc)
         finally:
@@ -248,6 +258,11 @@ class HostSession:
         if not isinstance(data, dict):
             return
         kind = data.get("type")
+        if kind == "clipboard" or kind in FILE_TYPES:
+            extras = self._extras
+            if extras is not None and self._state == self.STREAMING:  # yalnızca onaylı oturumda
+                extras.handle(data)
+            return
         if kind == "registered":
             self.cb.on_registered(str(data.get("id", "")))
         elif kind == "peer_joined":
@@ -339,6 +354,7 @@ class HostSession:
                         "encoder": source.label})
             self.cb.on_session(True)
             self.cb.on_status("Bağlı: ekranınız karşı tarafça görüntüleniyor.")
+            self._extras = self._open_extras()
             self._force_key.set()
             self._stream_loop(source, window, RateController(), generation, self._open_cursor(mon))
         except Exception:
@@ -349,6 +365,40 @@ class HostSession:
             if self._window is window:
                 self._window = None
             source.close()
+
+    # ---- pano + dosya aktarımı
+    def _open_extras(self) -> SessionExtras | None:
+        if self._extras_factory is None:
+            return None
+        try:
+            return self._extras_factory(self._send, self._send, self._extras_event)
+        except Exception:  # pano / aktarım açılamasa da ekran paylaşımı sürsün
+            log.exception("Pano / dosya aktarımı başlatılamadı")
+            return None
+
+    def _extras_event(self, kind: str, info: dict) -> None:
+        text = describe(kind, info)
+        if text:
+            self.cb.on_status(text)
+        if self.cb.on_transfer is not None:
+            self.cb.on_transfer(kind, info)
+
+    def _handle_binary(self, data: bytes) -> None:
+        extras = self._extras
+        if extras is not None and self._state == self.STREAMING:
+            extras.handle_bytes(data)
+
+    @property
+    def can_send_files(self) -> bool:
+        return self._extras is not None and self._state == self.STREAMING
+
+    def send_files(self, paths: list) -> bool:
+        """Paylaşan taraftan izleyiciye dosya gönderir (yalnızca onaylı oturumda)."""
+        extras = self._extras
+        if extras is None or self._state != self.STREAMING:
+            return False
+        extras.send_files(paths)
+        return True
 
     def _open_cursor(self, monitor: Monitor):
         if self._cursor_factory is None:
@@ -438,7 +488,10 @@ class HostSession:
             self._state = self.IDLE
             self._generation += 1
             injector, self._injector = self._injector, None
+            extras, self._extras = self._extras, None
         self._release_busy()
+        if extras is not None:
+            extras.close()
         window = self._window
         if window is not None:
             window.close()  # akış thread'i pencere beklerken takılı kalmasın

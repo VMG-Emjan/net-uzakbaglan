@@ -31,7 +31,9 @@ from common import (  # noqa: E402
     save_config,
 )
 from host import HostCallbacks  # noqa: E402
-from viewer import ViewerCallbacks, ViewerClient, ViewerWindow  # noqa: E402
+from extras import default_extras  # noqa: E402
+from transfer import default_download_dir  # noqa: E402
+from viewer import ViewerCallbacks, ViewerClient, ViewerWindow, open_folder  # noqa: E402
 from video import unpack_frame  # noqa: E402
 
 BG = "#f4f6f9"
@@ -67,6 +69,9 @@ class App:
         tk.Label(self.banner, text="⚠ Ekranınız şu an uzaktan görüntüleniyor ve kontrol ediliyor",
                  bg="#c62828", fg="white", font=("Segoe UI", 10, "bold")).pack(side="left", padx=10, pady=6)
         tk.Button(self.banner, text="Bağlantıyı kes", command=self._end_host_session).pack(side="right", padx=8)
+        tk.Button(self.banner, text="Alınan dosyalar",
+                  command=lambda: open_folder(default_download_dir())).pack(side="right", padx=2)
+        tk.Button(self.banner, text="📁 Dosya gönder", command=self._host_send_files).pack(side="right", padx=2)
 
         body = tk.Frame(self.root, bg=BG, padx=14, pady=12)
         body.pack(fill="both", expand=True)
@@ -130,7 +135,8 @@ class App:
             ask_consent=lambda reply: self.ui.call(lambda: reply(self._ask_consent())),
         )
         self.host = HostChannels(self.machine_id, callbacks,
-                                 on_channels=lambda ready: self.ui.call(lambda: self._show_channels(ready)))
+                                 on_channels=lambda ready: self.ui.call(lambda: self._show_channels(ready)),
+                                 extras_factory=default_extras)
         self.host.start(self.office_only_var.get())
 
     def _show_channels(self, ready: dict[str, bool]) -> None:
@@ -162,6 +168,18 @@ class App:
     def _end_host_session(self) -> None:
         if self.host:
             self.host.end_current_session()
+
+    def _host_send_files(self) -> None:
+        """Paylaşan taraftan, bağlı izleyiciye dosya gönder."""
+        from tkinter import filedialog
+
+        paths = filedialog.askopenfilenames(parent=self.root, title="Karşıya gönderilecek dosyalar")
+        if not paths:
+            return
+        if self.host is None or not self.host.send_files(list(paths)):
+            messagebox.showinfo("Dosya gönder", "Şu an bağlı bir oturum yok.", parent=self.root)
+            return
+        self.status_var.set(f"{len(paths)} dosya sıraya alındı…")
 
     def _regen_password(self) -> None:
         if self.host:
@@ -208,6 +226,11 @@ class App:
             self.ui.call(lambda: messagebox.showerror("Bağlantı", message, parent=self.root))
             self._set_status(message)
 
+        def on_transfer(kind: str, info: dict) -> None:
+            window = holder.get("window")
+            if window is not None:
+                self.ui.call(lambda: window.show_transfer(kind, info))
+
         def on_cursor(message: dict) -> None:
             # Pencere açılmadan gelenler atlanır: pencere açılınca tam kare ister, paylaşan şekilleri yeniden yollar
             window = holder.get("window")
@@ -225,7 +248,8 @@ class App:
         link = viewer_link_factory(partner, self.office_only_var.get(), self._set_status)
         client = ViewerClient(link, format_id(partner), password,
                               ViewerCallbacks(self._set_status, on_ready, on_frame, on_error, on_closed,
-                                              on_cursor=on_cursor))
+                                              on_cursor=on_cursor, on_transfer=on_transfer),
+                              extras_factory=default_extras)
         client.start()
 
     def _viewer_closed(self) -> None:

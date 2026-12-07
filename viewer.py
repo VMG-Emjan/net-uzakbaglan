@@ -13,6 +13,8 @@ from websockets.sync.client import connect
 
 from common import LinkError, auth_mac, key_token
 from cursor import MAX_CACHED_SHAPES, decode_shape, valid_position
+from extras import SessionExtras, describe
+from transfer import FILE_TYPES
 from video import VideoReceiver
 
 log = logging.getLogger("viewer")
@@ -32,13 +34,18 @@ class ViewerCallbacks:
     on_error: Callable[[str], None]
     on_closed: Callable[[], None]
     on_cursor: Callable[[dict], None] | None = None  # cursor / cursor_shape mesajları (ağ thread'inden)
+    on_transfer: Callable[[str, dict], None] | None = None  # pano / dosya olayları (çeşitli thread'lerden)
 
 
 class ViewerClient:
     """Ağ tarafı. Kendi thread'inde çalışır; geri çağrılar o thread'den gelir."""
 
     def __init__(self, link: str | Callable[[], object], partner_id: str, password: str,
-                 callbacks: ViewerCallbacks) -> None:
+                 callbacks: ViewerCallbacks,
+                 extras_factory: Callable[..., SessionExtras] | None = None) -> None:
+        # extras_factory: pano + dosya aktarımı; None = kapalı (testler). Uygulama default_extras verir.
+        self._extras_factory = extras_factory
+        self.extras: SessionExtras | None = None
         # link: sunucu adresi ya da bağlantı üreten fonksiyon (LinkError fırlatabilir)
         if isinstance(link, str):
             url = link
@@ -58,6 +65,7 @@ class ViewerClient:
 
     def close(self) -> None:
         self._closing.set()
+        self._close_extras()
         ws = self._ws
         if ws is not None:
             try:
@@ -67,13 +75,33 @@ class ViewerClient:
             ws.close()
 
     def send(self, payload: dict) -> None:
+        self._send_raw(json.dumps(payload))
+
+    def _send_raw(self, data: str | bytes) -> None:
         ws = self._ws
         if ws is None:
             return
         try:
-            ws.send(json.dumps(payload))
+            ws.send(data)
         except ConnectionClosed:
             pass
+
+    def _open_extras(self) -> None:
+        if self._extras_factory is None or self.extras is not None:
+            return
+        try:
+            self.extras = self._extras_factory(self.send, self._send_raw, self._extras_event)
+        except Exception:  # pano / aktarım açılamasa da uzak masaüstü sürsün
+            log.exception("Pano / dosya aktarımı başlatılamadı")
+
+    def _extras_event(self, kind: str, info: dict) -> None:
+        if self.cb.on_transfer is not None:
+            self.cb.on_transfer(kind, info)
+
+    def _close_extras(self) -> None:
+        extras, self.extras = self.extras, None
+        if extras is not None:
+            extras.close()
 
     def send_input(self, payload: dict) -> None:
         self.send({"type": "input", **payload})
@@ -96,7 +124,9 @@ class ViewerClient:
                 ws.send(json.dumps({"type": "connect", "id": self.partner_id}))
                 for message in ws:
                     if isinstance(message, bytes):
-                        self.cb.on_frame(message)
+                        extras = self.extras
+                        if extras is None or not extras.handle_bytes(message):  # dosya parçası değilse görüntü
+                            self.cb.on_frame(message)
                     elif not self._handle(message):
                         break
         except LinkError as exc:
@@ -106,6 +136,7 @@ class ViewerClient:
             if not self._closing.is_set():
                 self._fail(f"Bağlantı kurulamadı: {exc}")
         finally:
+            self._close_extras()
             self._ws = None
             self.cb.on_closed()
 
@@ -125,6 +156,7 @@ class ViewerClient:
             self.send({"type": "auth", "mac": auth_mac(self._password, nonce)})
         elif kind == "auth_ok":
             self.remote_info = data
+            self._open_extras()  # pano + dosya aktarımı yalnızca onaydan sonra
             self.cb.on_status("Şifre doğru, karşı tarafın onayı alındı.")
             self.cb.on_ready(int(data.get("width", 0)), int(data.get("height", 0)))
         elif kind in ("error", "auth_failed", "denied"):
@@ -133,11 +165,27 @@ class ViewerClient:
         elif kind in ("cursor", "cursor_shape"):
             if self.cb.on_cursor is not None:
                 self.cb.on_cursor(data)
+        elif kind == "clipboard" or kind in FILE_TYPES:
+            if self.extras is not None:
+                self.extras.handle(data)
         elif kind == "peer_left":
             if not self._error_reported:
                 self.cb.on_status("Karşı taraf bağlantıyı kapattı.")
             return False
         return True
+
+
+def open_folder(path) -> None:
+    """Klasörü Windows Gezgini'nde açar (yoksa oluşturur)."""
+    import os
+    from pathlib import Path
+
+    folder = Path(path)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)  # type: ignore[attr-defined]  # yalnızca Windows
+    except (OSError, AttributeError) as exc:
+        log.warning("Klasör açılamadı: %s", exc)
 
 
 class ViewerWindow:
@@ -165,6 +213,10 @@ class ViewerWindow:
         self._stats_var = tk.StringVar(value="Görüntü bekleniyor…")
         tk.Label(bar, textvariable=self._stats_var, fg="#9fb3c8", bg=BAR_BG).pack(side="left", padx=14)
         tk.Button(bar, text="Bağlantıyı kes", command=self.close).pack(side="right", padx=8, pady=3)
+        tk.Button(bar, text="Alınan dosyalar", command=self._open_downloads).pack(side="right", padx=2, pady=3)
+        tk.Button(bar, text="📁 Dosya gönder", command=self._choose_files).pack(side="right", padx=2, pady=3)
+        self._transfer_var = tk.StringVar(value="Pano paylaşımı açık · dosya göndermek için 📁")
+        tk.Label(bar, textvariable=self._transfer_var, fg="#d8e2ec", bg=BAR_BG).pack(side="right", padx=10)
 
         # Uzak imleç görüntünün üstüne çizilir; yerel imleç küçük bir nokta olur (iki ok üst üste binmesin)
         self.canvas = tk.Canvas(self.top, bg="#111", highlightthickness=0, cursor="dot")
@@ -233,6 +285,32 @@ class ViewerWindow:
             self._place_cursor()  # pencere boyutu değişti: imleç yeni ölçeğe
         self._rendered += 1
         self._update_stats()
+
+    # ---- pano + dosya aktarımı
+    def _choose_files(self) -> None:
+        from tkinter import filedialog, messagebox
+
+        extras = self._client.extras
+        if extras is None:
+            messagebox.showinfo("Dosya gönder", "Dosya aktarımı bu bağlantıda kullanılamıyor.", parent=self.top)
+            return
+        paths = filedialog.askopenfilenames(parent=self.top, title="Karşıya gönderilecek dosyalar")
+        self.canvas.focus_set()  # klavye yeniden uzak ekrana gitsin
+        if paths:
+            extras.send_files(list(paths))
+            self._transfer_var.set(f"{len(paths)} dosya sıraya alındı…")
+
+    def _open_downloads(self) -> None:
+        extras = self._client.extras
+        if extras is not None:
+            open_folder(extras.download_dir)
+        self.canvas.focus_set()
+
+    def show_transfer(self, kind: str, info: dict) -> None:
+        """Tk ana thread'inden: pano / dosya olayını üst çubukta göster."""
+        text = describe(kind, info)
+        if text and not self._closed:
+            self._transfer_var.set(text)
 
     # ---- uzak imleç
     def push_cursor(self, message: dict) -> None:

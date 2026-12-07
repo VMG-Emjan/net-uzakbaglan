@@ -88,6 +88,11 @@ class HostChannels:
         self._on_channels(dict(self._ready))
 
     # ---- işlemler
+    def send_files(self, paths: list) -> bool:
+        """Etkin (onaylı) oturumdaki izleyiciye dosya gönderir; oturum yoksa False."""
+        return any(session.send_files(paths) for session in self._sessions.values()
+                   if session.can_send_files)
+
     def end_current_session(self) -> None:
         for session in self._sessions.values():
             session.end_current_session()

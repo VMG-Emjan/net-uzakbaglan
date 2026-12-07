@@ -76,8 +76,22 @@ def measure(duration_s: float = DURATION_S) -> list[str]:
         f"{statistics.median(sizes[1:] or sizes) / 1024:.1f} KB",
         f"{TARGET_FPS} fps için: {verdict}",
         cursor_line(),
+        clipboard_line(),
     ]
     return lines
+
+
+def clipboard_line() -> str:
+    """Pano okunabiliyor mu? (Yalnızca okur; panonun içeriğine dokunmaz ve rapora yazmaz.)"""
+    try:
+        from clipboard import WinClipboard
+
+        board = WinClipboard()
+        board.sequence()
+        board.get_text()
+    except Exception as exc:  # pano yoksa da tanı raporu tamamlansın
+        return f"Pano paylaşımı: KULLANILAMIYOR ({type(exc).__name__}: {exc})"
+    return "Pano paylaşımı: kullanılabilir"
 
 
 def cursor_line() -> str:
