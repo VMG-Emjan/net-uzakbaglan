@@ -37,23 +37,6 @@ jobs:
       - name: Record bundled package versions (see THIRD_PARTY_NOTICES.md)
         run: python -m pip freeze
 
-      # ------------------------------------------------------------------
-      # SignPath signing step: PLACEHOLDER, not enabled yet.
-      # Enable only after the SignPath Foundation application is accepted.
-      # The unsigned exe must first be uploaded as an artifact (step below,
-      # moved above this one), then:
-      #
-      # - uses: signpath/github-action-submit-signing-request@v1
-      #   with:
-      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-      #     organization-id: <SignPath organization id>
-      #     project-slug: net-uzakbaglan
-      #     signing-policy-slug: release-signing
-      #     github-artifact-id: <id of the uploaded unsigned artifact>
-      #     wait-for-completion: true
-      #     output-artifact-directory: dist-signed
-      # ------------------------------------------------------------------
-
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -70,7 +53,6 @@ jobs:
             THIRD_PARTY_NOTICES.md
             LICENSE
           body: |
-            Windows single-file executable built from this tag by GitHub Actions (unsigned; SignPath
-            Foundation application pending). Source code: MIT. The executable bundles third-party
+            Windows single-file executable built from this tag by GitHub Actions. Source code: MIT. The executable bundles third-party
             components, including GPL-licensed FFmpeg codecs (x264/x265) and LGPL pynput: see
             THIRD_PARTY_NOTICES.md.

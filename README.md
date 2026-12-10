@@ -20,7 +20,7 @@ No server, no internet: peers find each other by UDP broadcast and connect direc
 
 > 🇹🇷 **Türkçe sürüm:** Bu projenin Türkçe belgeli hâli [Releases → Türkçe sürüm](https://github.com/VMG-Emjan/net-uzakbaglan/releases/tag/turkce) altında. *(A Turkish-language edition is available under Releases.)*
 
-<a href="#get-started"><img alt="Get started" src="https://img.shields.io/badge/Get%20started-4493F8?style=for-the-badge" height="40"></a> <a href="BENIOKU.md"><img alt="Usage and architecture" src="https://img.shields.io/badge/Usage%20%26%20architecture-24292f?style=for-the-badge" height="40"></a> <a href="DURUM.md"><img alt="Status" src="https://img.shields.io/badge/Status%20%26%20next%20steps-24292f?style=for-the-badge" height="40"></a> <a href="#code-signing-policy"><img alt="Code signing policy" src="https://img.shields.io/badge/Code%20signing%20%26%20privacy-24292f?style=for-the-badge" height="40"></a>
+<a href="#get-started"><img alt="Get started" src="https://img.shields.io/badge/Get%20started-4493F8?style=for-the-badge" height="40"></a> <a href="BENIOKU.md"><img alt="Usage and architecture" src="https://img.shields.io/badge/Usage%20%26%20architecture-24292f?style=for-the-badge" height="40"></a> <a href="DURUM.md"><img alt="Status" src="https://img.shields.io/badge/Status%20%26%20next%20steps-24292f?style=for-the-badge" height="40"></a> <a href="#privacy-policy"><img alt="Privacy policy" src="https://img.shields.io/badge/Privacy%20policy-24292f?style=for-the-badge" height="40"></a>
 
 <br />
 
@@ -55,7 +55,7 @@ python exe_derle.py                 # single exe: dist/OfisUzaktanBaglanti.exe
 OfisUzaktanBaglanti.exe --tani      # 30 fps capacity + encryption self-test (result: tani.txt)
 ```
 
-**Download:** [github.com/VMG-Emjan/net-uzakbaglan/releases](https://github.com/VMG-Emjan/net-uzakbaglan/releases) (unsigned until the SignPath application is accepted). Both computers need the same protocol version: a version from before the encrypted session cannot connect to a newer one and shows "update the other computer" instead.
+**Download:** [github.com/VMG-Emjan/net-uzakbaglan/releases](https://github.com/VMG-Emjan/net-uzakbaglan/releases). Both computers need the same protocol version: a version from before the encrypted session cannot connect to a newer one and shows "update the other computer" instead.
 
 ## Showcases
 
@@ -100,20 +100,12 @@ Usage steps, the LAN/internet architecture diagram and the role of each file: [B
 - Windows only (DXGI capture, Windows API pointer).
 - Programs from before protocol 2 cannot connect to this version (and the other way round).
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
-(application pending — current releases are unsigned). Only `OfisUzaktanBaglanti.exe`, built by GitHub Actions from a tagged
-commit of this repository, will be signed. Full [code signing policy](CODE_SIGNING_POLICY.md).
-
-İmzalama politikası: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
-
-### Privacy policy
+## Privacy policy
 
 The program makes **no internet connections**, has no telemetry, update check or account. On the office LAN it answers
 discovery questions for its own ID, and sends the screen, input, clipboard text and chosen files only in a session that the
 person at the computer approved, encrypted with AES-256-GCM. Every connection is listed in the
-[full privacy policy](CODE_SIGNING_POLICY.md#privacy-policy).
+[full privacy policy](PRIVACY.md).
 
 ## License
 
@@ -125,6 +117,6 @@ The source is MIT-licensed ([LICENSE](LICENSE)). The Windows executable also bun
 |---|---|
 | [BENIOKU.md](BENIOKU.md) | Detailed usage, architecture, video pipeline, clipboard and file transfer, security |
 | [DURUM.md](DURUM.md) | Where we left off and next steps |
-| [Code signing policy / İmzalama politikası](CODE_SIGNING_POLICY.md) | What is signed, who approves, release process, full privacy policy |
+| [PRIVACY.md](PRIVACY.md) | Full privacy policy: every network connection |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licenses of the components bundled in the exe |
 | [LICENSE](LICENSE) | MIT license of the source code |
